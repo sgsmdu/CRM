@@ -28,7 +28,8 @@ import {
   ClipboardList,
   ChevronDown,
   UserCheck,
-  Wallet
+  Wallet,
+  Archive
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -64,7 +65,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [resetToast, setResetToast] = useState<string | null>(null);
   const isDark = theme === 'dark';
 
-  const activeJobsCount = jobCards.filter(j => j.status !== 'delivered' && j.status !== 'completed').length;
+  const activeJobsCount = jobCards.filter(j => j.status !== 'delivered').length;
+  const closedJobsCount = jobCards.filter(j => j.status === 'delivered').length;
   const pendingTasksCount = jobCards.filter(j => j.status !== 'work_completed' && j.status !== 'completed' && j.status !== 'delivered').length;
   const pendingQuotesCount = quotations.filter(q => q.status === 'Pending Decision' || q.status === 'Draft').length;
 
@@ -123,7 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Keep parent group expanded if any child route is active
   React.useEffect(() => {
-    if (activeTab === 'jobs' || activeTab === 'job_card_list') {
+    if (activeTab === 'jobs' || activeTab === 'job_card_list' || activeTab === 'call_closed') {
       setExpandedGroups(prev => ({ ...prev, jobs_group: true }));
     } else if (activeTab === 'inventory' || activeTab === 'vendors') {
       setExpandedGroups(prev => ({ ...prev, vendors_group: true }));
@@ -161,7 +163,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       count: activeJobsCount,
       subItems: [
         { id: 'jobs', label: 'Job Card Detail List', count: activeJobsCount, icon: FileText },
-        { id: 'job_card_list', label: 'Job Card (Status-wise)', count: jobCards.length, icon: ClipboardList }
+        { id: 'job_card_list', label: 'Job Card (Status-wise)', count: activeJobsCount, icon: ClipboardList },
+        { id: 'call_closed', label: 'Call Closed & Delivered', count: closedJobsCount, icon: Archive }
       ]
     },
 

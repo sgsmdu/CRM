@@ -543,11 +543,17 @@ export const getCustomerFinancialSummary = (
         p =>
           !p.isReversed &&
           !p.invoiceId &&
+          !p.isAdvanceAllocation &&
           !p.allocationId &&
           (p.customerId === customer.id ||
             (custPhone && normalizePhoneDigits(p.customerPhone) === custPhone))
       )
-      .reduce((s, p) => s + (p.amount || 0), 0)
+      .reduce((s, p) => {
+        const allocated = invoicePayments
+          .filter(c => !c.isReversed && c.isAdvanceAllocation && c.sourceAdvanceId === p.id)
+          .reduce((aSum, c) => aSum + (Number(c.amount) || 0), 0);
+        return s + Math.max(0, round2((p.amount || 0) - allocated));
+      }, 0)
   );
 
   const paymentRecords = invoicePayments
@@ -573,15 +579,30 @@ export const getCustomerFinancialSummary = (
   };
 };
 
+export interface JobInvoiceFinancialBreakdown {
+  invoice: Invoice;
+  billTotal: number;
+  advancePaid: number;
+  otherPayments: number;
+  totalPaid: number;
+  balancePending: number;
+  paymentStatus: Invoice['paymentStatus'];
+}
+
 export interface JobCardFinancialSummary {
   quotations: ManualQuotation[];
   invoices: Invoice[];
+  invoiceBreakdowns: JobInvoiceFinancialBreakdown[];
+  quotedModel1Amount: number | null;
+  quotedModel2Amount: number | null;
   totalBilled: number;
+  advancePaidOnInvoices: number;
+  otherPaidOnInvoices: number;
   totalPaidOnInvoices: number;
   totalUnlinkedAdvance: number;
   totalPaid: number;
   totalPending: number;
-  unlinkedAdvances: InvoicePaymentRecord[];
+  unlinkedAdvances: (InvoicePaymentRecord & { remainingAmount: number })[];
   quotationModelSummaries: {
     quotationId: string;
     quotationNumber: string;
@@ -604,6 +625,25 @@ export const invoiceMatchesJob = (inv: Invoice, job: JobCard): boolean => {
   if (inv.jobCardId && (inv.jobCardId === job.id || inv.jobCardId === job.jobId)) return true;
   if (job.invoiceId && (inv.id === job.invoiceId || inv.invoiceNumber === job.invoiceId)) return true;
   return false;
+};
+
+export const getInvoiceAdvanceAndOtherBreakdown = (
+  inv: Invoice,
+  invoicePayments: InvoicePaymentRecord[]
+): { billTotal: number; advancePaid: number; otherPayments: number; totalPaid: number; balancePending: number } => {
+  const billTotal = round2(Math.max(0, Number(inv.grandTotal) || 0));
+  const totalPaid = round2(Math.min(billTotal, Math.max(0, Number(inv.paidAmount) || 0)));
+  const activeAdvFromLedger = round2(
+    invoicePayments
+      .filter(p => p.invoiceId === inv.id && !p.isReversed && (p.isAdvance || p.isAdvanceAllocation))
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+  );
+  const advancePaid = round2(
+    Math.min(totalPaid, Math.max(activeAdvFromLedger, Number(inv.advanceAdjusted) || 0))
+  );
+  const otherPayments = round2(Math.max(0, totalPaid - advancePaid));
+  const balancePending = round2(Math.max(0, billTotal - totalPaid));
+  return { billTotal, advancePaid, otherPayments, totalPaid, balancePending };
 };
 
 export const getJobCardFinancialSummary = (
@@ -645,33 +685,61 @@ export const getJobCardFinancialSummary = (
     };
   });
 
+  const latestQuoteSummary = quotationModelSummaries[0];
+  const quotedModel1Amount = latestQuoteSummary?.models.find(m => m.key === 'Model 1')?.total ?? null;
+  const quotedModel2Amount = latestQuoteSummary?.models.find(m => m.key === 'Model 2')?.total ?? null;
+
   const linkedInvoices = invoices
     .filter(inv => inv.type === 'invoice' && invoiceMatchesJob(inv, job))
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  const unlinkedAdvances = invoicePayments.filter(
-    p =>
-      !p.isReversed &&
-      !p.invoiceId &&
-      (p.jobCardId === job.id || p.jobCardId === job.jobId)
-  );
+  const invoiceBreakdowns: JobInvoiceFinancialBreakdown[] = linkedInvoices.map(inv => {
+    const bd = getInvoiceAdvanceAndOtherBreakdown(inv, invoicePayments);
+    return {
+      invoice: inv,
+      ...bd,
+      paymentStatus: inv.paymentStatus,
+    };
+  });
 
-  const totalBilled = round2(linkedInvoices.reduce((s, i) => s + (i.grandTotal || 0), 0));
-  const totalPaidOnInvoices = round2(
-    linkedInvoices.reduce((s, i) => s + Math.min(i.grandTotal || 0, i.paidAmount || 0), 0)
-  );
+  const unlinkedAdvances = invoicePayments
+    .filter(
+      p =>
+        !p.isReversed &&
+        !p.invoiceId &&
+        !p.isAdvanceAllocation &&
+        (p.jobCardId === job.id || p.jobCardId === job.jobId)
+    )
+    .map(p => {
+      const allocated = invoicePayments
+        .filter(c => !c.isReversed && c.isAdvanceAllocation && c.sourceAdvanceId === p.id)
+        .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+      const remainingAmount = round2(Math.max(0, (p.amount || 0) - allocated));
+      return { ...p, remainingAmount };
+    })
+    .filter(p => p.remainingAmount > 0.009);
+
+  const totalBilled = round2(invoiceBreakdowns.reduce((s, b) => s + b.billTotal, 0));
+  const advancePaidOnInvoices = round2(invoiceBreakdowns.reduce((s, b) => s + b.advancePaid, 0));
+  const otherPaidOnInvoices = round2(invoiceBreakdowns.reduce((s, b) => s + b.otherPayments, 0));
+  const totalPaidOnInvoices = round2(invoiceBreakdowns.reduce((s, b) => s + b.totalPaid, 0));
   const totalUnlinkedAdvance = round2(
-    unlinkedAdvances.reduce((s, p) => s + (p.amount || 0), 0)
+    unlinkedAdvances.reduce((s, p) => s + p.remainingAmount, 0)
   );
   const totalPaid = round2(totalPaidOnInvoices + totalUnlinkedAdvance);
   const totalPending = round2(
-    linkedInvoices.reduce((s, i) => s + amountDue(i), 0)
+    invoiceBreakdowns.reduce((s, b) => s + b.balancePending, 0)
   );
 
   return {
     quotations: linkedQuotations,
     invoices: linkedInvoices,
+    invoiceBreakdowns,
+    quotedModel1Amount,
+    quotedModel2Amount,
     totalBilled,
+    advancePaidOnInvoices,
+    otherPaidOnInvoices,
     totalPaidOnInvoices,
     totalUnlinkedAdvance,
     totalPaid,

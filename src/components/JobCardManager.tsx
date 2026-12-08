@@ -54,12 +54,14 @@ import {
   CreditCard,
   Link2,
   Receipt,
-  Edit3
+  Edit3,
+  Archive
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { JobCard, JobStatus, DeviceCategory, ServiceSalesType, Customer, JobTimelineEvent } from '../types';
 import { WorkAllocationBoard } from './WorkAllocationBoard';
 import { JobCardStatusList } from './JobCardStatusList';
+import { CallClosedArchive } from './CallClosedArchive';
 import { CollectPaymentModal } from './CollectPaymentModal';
 import { WhatsAppPendingModal } from './WhatsAppPendingModal';
 import { JobCardItem, QuickStageTarget } from './JobCardItem';
@@ -77,7 +79,7 @@ interface JobCardManagerProps {
   onNavigateToAllocation?: () => void;
   initialJobForDetails?: JobCard | null;
   onClearInitialJobForDetails?: () => void;
-  initialSubTab?: 'cards' | 'list' | 'allocation';
+  initialSubTab?: 'cards' | 'list' | 'call_closed' | 'allocation';
 }
 
 export const JobCardManager: React.FC<JobCardManagerProps> = ({
@@ -99,6 +101,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
     jobCards, 
     addJobCard, 
     updateJobCardStatus, 
+    closeJobCardCall,
     updateJobCard, 
     deleteJobCard, 
     toggleCallCompleted,
@@ -124,8 +127,8 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
   
   const isDark = theme === 'dark';
 
-  // View Toggle: All Job Cards vs Job Card List (13 Statuses) vs Work Allocation Board
-  const [activeManagerTab, setActiveManagerTab] = useState<'cards' | 'list' | 'allocation'>(initialSubTab || 'cards');
+  // View Toggle: Active Cards vs Status List vs Call Closed & Delivered Archive vs Allocation
+  const [activeManagerTab, setActiveManagerTab] = useState<'cards' | 'list' | 'call_closed' | 'allocation'>(initialSubTab || 'cards');
 
   useEffect(() => {
     if (initialSubTab) {
@@ -168,6 +171,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
   // Reopen Closed Job Modal (Module 2.2)
   const [reopenModalJob, setReopenModalJob] = useState<JobCard | null>(null);
   const [reopenReason, setReopenReason] = useState('');
+  const [reopenTargetStatus, setReopenTargetStatus] = useState<JobStatus>('in_process');
 
   // Administrative Closure Verification Modal (Module 2.6)
   const [closureModalJob, setClosureModalJob] = useState<JobCard | null>(null);
@@ -474,9 +478,12 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
 
   const todayStr = useMemo(() => todayLocal(), []);
 
-  // Filtered and Sorted Job Cards
+  const activeJobCards = useMemo(() => jobCards.filter(j => j.status !== 'delivered'), [jobCards]);
+  const closedJobCardsCount = useMemo(() => jobCards.filter(j => j.status === 'delivered').length, [jobCards]);
+
+  // Filtered and Sorted Active Job Cards (Call Closed & Delivered records live exclusively in CallClosedArchive)
   const filteredJobs = useMemo(() => {
-    const list = jobCards.filter(job => {
+    const list = activeJobCards.filter(job => {
       const liveCust = job.customerId ? customers.find(c => c.id === job.customerId) : undefined;
       const liveName = liveCust?.name || job.customerName;
       const livePhone = liveCust?.phone || job.customerPhone;
@@ -549,7 +556,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
       }
       return 0;
     });
-  }, [jobCards, searchQuery, selectedCategory, selectedStatus, selectedType, filterPriority, filterEmployee, filterOverdueOnly, sortBy, todayStr]);
+  }, [activeJobCards, customers, searchQuery, selectedCategory, selectedStatus, selectedType, filterPriority, filterEmployee, filterOverdueOnly, sortBy, todayStr]);
 
   const categoryIcons: Record<DeviceCategory, React.ElementType> = {
     laptop: Laptop,
@@ -698,7 +705,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
               }`}
             >
               <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span>Cards ({jobCards.length})</span>
+              <span>Cards ({activeJobCards.length})</span>
             </button>
             <button
               type="button"
@@ -711,6 +718,18 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
             >
               <ListOrdered className="w-3.5 h-3.5 shrink-0" />
               <span>Status List</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveManagerTab('call_closed')}
+              className={`px-2.5 py-1.5 text-xs font-bold rounded-md transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                activeManagerTab === 'call_closed'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" />
+              <span>Call Closed &amp; Delivered ({closedJobCardsCount})</span>
             </button>
             <button
               type="button"
@@ -743,7 +762,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
         </div>
       </div>
 
-      {/* Render Job Card List or Work Allocation Board or Standard Cards */}
+      {/* Render Job Card List, Call Closed Archive, Work Allocation Board, or Standard Active Cards */}
       {activeManagerTab === 'list' ? (
         <JobCardStatusList 
           onSelectJob={(job) => setDetailedJob(job)}
@@ -755,6 +774,11 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
             setCustomerArea('');
             setIsCreateModalOpen(true);
           }}
+        />
+      ) : activeManagerTab === 'call_closed' ? (
+        <CallClosedArchive
+          onSelectJob={(job) => setDetailedJob(job)}
+          onReopenedToast={(msg) => showToast(msg)}
         />
       ) : activeManagerTab === 'allocation' ? (
         <WorkAllocationBoard onOpenJobDetail={(job) => setDetailedJob(job)} />
@@ -801,7 +825,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                     : 'bg-slate-50 border border-slate-300 text-slate-900 focus:bg-white focus:border-blue-600'
                 }`}
               >
-                <option value="all">All Statuses ({jobCards.length})</option>
+                <option value="all">All Active Statuses ({activeJobCards.length})</option>
                 <option value="received">Intake Registered</option>
                 <option value="in_process">In Process</option>
                 <option value="quotation_pending">Quotation Pending</option>
@@ -812,7 +836,6 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                 <option value="billed">Billed</option>
                 <option value="payment_pending">Payment Pending</option>
                 <option value="completed">Ready for Pickup</option>
-                <option value="delivered">Delivered / Closed</option>
                 <option value="hold">On Hold</option>
                 <option value="other">Other Stage</option>
               </select>
@@ -1158,12 +1181,21 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                   )
                 }
                 onStatusChange={(newStat) => {
+                  if (newStat === 'delivered') {
+                    closeJobCardCall(job.id, { notes: `Status changed to Call Closed & Delivered` });
+                    showToast(`Job #${job.jobId} moved to Call Closed & Delivered archive.`);
+                    return;
+                  }
+                  const prevStat = job.status;
                   updateJobCardStatus(job.id, newStat);
                   addJobTimelineEvent(job.id, {
-                    stage: newStat as any,
+                    stage: newStat,
                     stageLabel: statusMap[newStat]?.label || newStat,
                     timestamp: new Date().toISOString(),
                     notes: `Status changed to ${statusMap[newStat]?.label || newStat}`,
+                    activityType: 'status_change',
+                    previousStatus: prevStat,
+                    newStatus: newStat,
                   });
                 }}
                 onToggleCallCompleted={() => toggleCallCompleted(job.id)}
@@ -1940,6 +1972,16 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                   finalStageLabel = timelineOtherName.trim() || 'Other Stage';
                 }
 
+                if (timelineTargetStage === 'call_close') {
+                  closeJobCardCall(timelineModalJob.id, {
+                    notes: timelineNotes.trim() || 'Call closed and delivered.',
+                  });
+                  showToast(`Job #${timelineModalJob.jobId} closed & moved to Call Closed & Delivered archive.`);
+                  setTimelineModalJob(null);
+                  setTimelineNotes('');
+                  return;
+                }
+
                 // Append event
                 addJobTimelineEvent(timelineModalJob.id, {
                   stage: timelineTargetStage,
@@ -1948,6 +1990,9 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                   notes: timelineNotes.trim(),
                   quoteAmount: timelineTargetStage === 'quote_given' ? Number(timelineQuoteAmount) : undefined,
                   customStageName: timelineTargetStage === 'other' ? timelineOtherName : undefined,
+                  activityType: 'status_change',
+                  previousStatus: timelineModalJob.status,
+                  newStatus: newJobStatus,
                 });
 
                 // Update job
@@ -2297,6 +2342,8 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                     onClick={() => {
                       setReopenModalJob(job);
                       setReopenReason('');
+                      const prev = job.closureDetails?.previousStatus;
+                      setReopenTargetStatus(prev && prev !== 'delivered' ? prev : 'in_process');
                     }}
                     className="px-2.5 py-1 text-xs font-bold rounded-lg text-white bg-rose-600 hover:bg-rose-700 transition-colors shadow-xs cursor-pointer flex items-center gap-1 shrink-0"
                   >
@@ -2646,6 +2693,32 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                             </div>
                           </div>
 
+                          {/* Explicit Quoted Model 1 & Model 2 Summary Strip */}
+                          {(jobFin.quotedModel1Amount !== null || jobFin.quotedModel2Amount !== null) && (
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <div className={`p-2 rounded-lg border ${isDark ? 'bg-amber-950/25 border-amber-900/50' : 'bg-amber-50/70 border-amber-200'}`}>
+                                <span className={`text-[10px] block font-semibold ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                                  Quoted Model 1 Amount
+                                </span>
+                                <p className="font-mono font-bold text-xs mt-0.5">
+                                  {jobFin.quotedModel1Amount !== null
+                                    ? `₹${jobFin.quotedModel1Amount.toLocaleString('en-IN')}`
+                                    : '—'}
+                                </p>
+                              </div>
+                              <div className={`p-2 rounded-lg border ${isDark ? 'bg-amber-950/25 border-amber-900/50' : 'bg-amber-50/70 border-amber-200'}`}>
+                                <span className={`text-[10px] block font-semibold ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                                  Quoted Model 2 Amount
+                                </span>
+                                <p className="font-mono font-bold text-xs mt-0.5">
+                                  {jobFin.quotedModel2Amount !== null
+                                    ? `₹${jobFin.quotedModel2Amount.toLocaleString('en-IN')}`
+                                    : '—'}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+
                           {/* Linked Quotations & Model 1..5 Totals */}
                           {jobFin.quotationModelSummaries.length > 0 && (
                             <div className="space-y-2 pt-1">
@@ -2688,33 +2761,61 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                             </div>
                           )}
 
-                          {/* Linked Invoices */}
-                          {jobFin.invoices.length > 0 && (
-                            <div className="space-y-1.5 pt-1">
+                          {/* Linked Invoices (Detailed per-invoice breakdown: Bill Total, Advance Paid, Other Payments, Total Paid, Balance Pending, Status) */}
+                          {jobFin.invoiceBreakdowns.length > 0 && (
+                            <div className="space-y-2 pt-1">
                               <span className={`text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-cyan-400' : 'text-cyan-700'}`}>
-                                Linked Invoices ({jobFin.invoices.length})
+                                Linked Invoices ({jobFin.invoiceBreakdowns.length})
                               </span>
-                              {jobFin.invoices.map(inv => {
-                                const due = Math.max(0, (inv.grandTotal || 0) - (inv.paidAmount || 0));
+                              {jobFin.invoiceBreakdowns.map(bd => {
+                                const inv = bd.invoice;
                                 return (
                                   <div
                                     key={inv.id}
-                                    className={`px-2.5 py-2 rounded-lg border flex items-center justify-between text-[11px] ${
+                                    className={`p-2.5 rounded-lg border space-y-1.5 text-[11px] ${
                                       isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
                                     }`}
                                   >
-                                    <div>
-                                      <span className="font-mono font-bold text-cyan-500">{inv.invoiceNumber}</span>
-                                      <span className="text-slate-400 ml-2">{inv.date}</span>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div>
+                                        <span className="font-mono font-bold text-cyan-500">{inv.invoiceNumber}</span>
+                                        <span className="text-slate-400 ml-2">{inv.date}</span>
+                                      </div>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold uppercase text-[9.5px] ${
+                                          bd.paymentStatus === 'paid'
+                                            ? 'bg-emerald-500/15 text-emerald-500'
+                                            : bd.paymentStatus === 'partial'
+                                              ? 'bg-amber-500/15 text-amber-500'
+                                              : 'bg-rose-500/15 text-rose-500'
+                                        }`}
+                                      >
+                                        {bd.paymentStatus === 'unpaid' ? 'Payment Pending' : bd.paymentStatus}
+                                      </span>
                                     </div>
-                                    <div className="flex items-center gap-2 font-mono">
-                                      <span>Bill ₹{(inv.grandTotal || 0).toLocaleString('en-IN')}</span>
-                                      <span className="text-emerald-500">Paid ₹{(inv.paidAmount || 0).toLocaleString('en-IN')}</span>
-                                      {due > 0 ? (
-                                        <span className="text-amber-500 font-bold">Due ₹{due.toLocaleString('en-IN')}</span>
-                                      ) : (
-                                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-bold text-[9px]">PAID</span>
-                                      )}
+                                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono text-[10.5px]">
+                                      <div>
+                                        <span className="block text-[9px] font-sans text-slate-400">Bill Total</span>
+                                        <span className="font-bold">₹{bd.billTotal.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div>
+                                        <span className="block text-[9px] font-sans text-slate-400">Advance Paid</span>
+                                        <span className="font-bold text-blue-500">₹{bd.advancePaid.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div>
+                                        <span className="block text-[9px] font-sans text-slate-400">Other Payments</span>
+                                        <span className="font-bold text-emerald-500">₹{bd.otherPayments.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div>
+                                        <span className="block text-[9px] font-sans text-slate-400">Total Paid</span>
+                                        <span className="font-bold text-emerald-600 dark:text-emerald-400">₹{bd.totalPaid.toLocaleString('en-IN')}</span>
+                                      </div>
+                                      <div>
+                                        <span className="block text-[9px] font-sans text-slate-400">Balance Pending</span>
+                                        <span className={`font-bold ${bd.balancePending > 0 ? 'text-amber-500' : 'text-emerald-500'}`}>
+                                          ₹{bd.balancePending.toLocaleString('en-IN')}
+                                        </span>
+                                      </div>
                                     </div>
                                   </div>
                                 );
@@ -2722,11 +2823,11 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                             </div>
                           )}
 
-                          {/* Unlinked Job Advances */}
+                          {/* Remaining Unallocated Job Advances */}
                           {jobFin.unlinkedAdvances.length > 0 && (
                             <div className="space-y-1 pt-1">
                               <span className={`text-[10px] font-bold uppercase tracking-wider ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
-                                Recorded Advances ({jobFin.unlinkedAdvances.length})
+                                Unallocated Advance Credit ({jobFin.unlinkedAdvances.length})
                               </span>
                               {jobFin.unlinkedAdvances.map(adv => (
                                 <div
@@ -2739,7 +2840,14 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                                     <span className="font-mono font-bold">{adv.paymentReference}</span> · {adv.date} ·{' '}
                                     {formatAccountLabel(adv.accountType, adv.bankAccountId, bankAccounts, adv.paymentMode)}
                                   </span>
-                                  <span className="font-mono font-bold text-emerald-500">₹{adv.amount.toLocaleString('en-IN')}</span>
+                                  <span className="font-mono font-bold text-emerald-500">
+                                    ₹{adv.remainingAmount.toLocaleString('en-IN')}
+                                    {adv.remainingAmount < adv.amount && (
+                                      <span className="text-[9.5px] text-slate-400 font-normal ml-1">
+                                        (of ₹{adv.amount.toLocaleString('en-IN')})
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
                               ))}
                             </div>
@@ -3265,15 +3373,39 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
 
             <div className="space-y-3 text-xs">
               <div>
+                <label className="block font-semibold mb-1">
+                  Active Status After Reopening *
+                </label>
+                <select
+                  value={reopenTargetStatus}
+                  onChange={(e) => setReopenTargetStatus(e.target.value as JobStatus)}
+                  className={`w-full rounded-lg px-3 py-2 text-xs font-semibold focus:outline-none border ${
+                    isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                  }`}
+                >
+                  <option value="in_process">In Process</option>
+                  <option value="received">Received (Inspection)</option>
+                  <option value="quotation_pending">Quotation Pending</option>
+                  <option value="waiting_parts">Waiting for Parts</option>
+                  <option value="customer_approval">Customer Approved</option>
+                  <option value="customer_discussion">Customer Discussion</option>
+                  <option value="work_completed">Work Completed</option>
+                  <option value="billed">Billed</option>
+                  <option value="payment_pending">Payment Pending</option>
+                  <option value="pickup_ready">Ready for Pickup</option>
+                  <option value="hold">On Hold</option>
+                  <option value="other">Other Stage</option>
+                </select>
+              </div>
+              <div>
                 <label className="block font-semibold mb-1 text-rose-500">
-                  Mandatory Reason for Reopening *
+                  Reason for Reopening (Optional)
                 </label>
                 <textarea
-                  required
                   rows={3}
                   value={reopenReason}
                   onChange={(e) => setReopenReason(e.target.value)}
-                  placeholder="e.g. Customer brought back laptop due to intermittent freeze during gaming"
+                  placeholder="e.g. Customer brought back laptop due to intermittent freeze or pending follow-up"
                   className={`w-full rounded-lg px-3 py-2 text-xs focus:outline-none ${
                     isDark ? 'bg-slate-950 border border-rose-900 text-white' : 'bg-rose-50 border border-rose-300 text-slate-900'
                   }`}
@@ -3291,17 +3423,18 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (!reopenReason.trim()) {
-                      alert('Please provide a reason for reopening');
-                      return;
-                    }
-                    reopenJobCard(reopenModalJob.id, reopenReason.trim(), 'Admin');
-                    showToast(`Job ${reopenModalJob.jobId} reopened for rework!`);
+                    reopenJobCard(reopenModalJob.id, {
+                      targetStatus: reopenTargetStatus,
+                      notes: reopenReason.trim() || undefined,
+                      performedBy: 'Admin',
+                    });
+                    showToast(`Job ${reopenModalJob.jobId} reopened and moved back to Job Card List!`);
                     setReopenModalJob(null);
+                    setReopenReason('');
                   }}
                   className="px-4 py-1.5 font-bold rounded-lg text-white bg-rose-600 hover:bg-rose-700 shadow-xs cursor-pointer"
                 >
-                  Reopen Job
+                  Confirm Reopen
                 </button>
               </div>
             </div>

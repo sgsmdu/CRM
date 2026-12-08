@@ -20,19 +20,13 @@ export type JobStatus =
 
 export interface JobTimelineEvent {
   id: string;
-  stage: 
-    | 'in_process' 
-    | 'quote_given' 
-    | 'customer_approval' 
-    | 'customer_discussion' 
-    | 'work_completed' 
-    | 'billed' 
-    | 'payment_pending'
-    | 'pickup_note' 
-    | 'call_review' 
-    | 'call_close' 
-    | 'hold' 
-    | 'other';
+  stage:
+    | JobStatus
+    | 'quote_given'
+    | 'pickup_note'
+    | 'call_review'
+    | 'call_close'
+    | 'reopened';
   stageLabel: string;
   timestamp: string; // ISO string or readable format
   notes?: string;
@@ -179,11 +173,13 @@ export interface JobCard {
     closedAt?: string;
     closedBy?: string;
     finalNotes?: string;
+    previousStatus?: JobStatus;
     verifiedBy?: string;
     verifiedAt?: string;
     reopenedAt?: string;
     reopenedReason?: string;
     reopenedBy?: string;
+    reopenedStatus?: JobStatus;
   };
   cctvDetails?: {
     cameraCount?: number;
@@ -335,6 +331,7 @@ export interface Invoice {
   paymentMode: PaymentMode;
   paymentReference?: string; // UPI Ref / UTR / Transaction No / Cheque No
   paidAmount: number;
+  advanceAdjusted?: number; // Portion of paidAmount satisfied by previously collected advance(s)
   notes?: string;
   // Profit & Loss Tracking
   purchaseCostTotal?: number; // Total purchase cost of spare parts
@@ -395,6 +392,10 @@ export interface InvoicePaymentRecord {
   transactionRef?: string;
   notes?: string;
   isAdvance?: boolean;
+  isAdvanceAllocation?: boolean; // True when this payment record allocates an existing advance to an invoice (no new cashFlow created)
+  sourceAdvanceId?: string; // Original unlinked advance InvoicePaymentRecord ID when allocated to an invoice
+  sourceAllocationId?: string; // Original CustomerPaymentAllocation ID when unallocated credit is applied to an invoice
+  allocatedAmount?: number; // Total amount of this advance record already allocated to invoices
   allocationId?: string;
   cashFlowEntryId?: string;
   isReversed?: boolean;

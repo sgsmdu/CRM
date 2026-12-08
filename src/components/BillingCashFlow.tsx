@@ -73,6 +73,7 @@ import * as Acc from '../utils/accounting';
 import {
   calculateCustomerPendingSummary,
   formatAccountLabel,
+  getInvoiceAdvanceAndOtherBreakdown,
   getInvoicePaymentRecords,
   mapChoiceToPaymentMode,
   normalizePhoneDigits,
@@ -98,9 +99,11 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
     invoices, 
     cashFlow, 
     invoicePayments,
+    customerPaymentAllocations,
     bankAccounts,
     moneyFlowCategories,
     addInvoice, 
+    allocateExistingAdvanceToInvoice,
     updateInvoice, 
     updateInvoicePayment, 
     reverseInvoicePayment,
@@ -183,6 +186,9 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
   const [manualExtraCost, setManualExtraCost] = useState<number>(0);
   const [invoiceNotes, setInvoiceNotes] = useState('Thank you for trusting Spider Grid Solutions! Spares carry 1-year warranty.');
   const [attachedBillImage, setAttachedBillImage] = useState<string | null>(null);
+  // Advance allocations selected inside Create Invoice modal (keyed by `${sourceType}:${sourceId}` -> amount to apply)
+  const [advanceApplyMap, setAdvanceApplyMap] = useState<Record<string, number>>({});
+  const [advanceUserEdited, setAdvanceUserEdited] = useState(false);
 
   // Form State: Add Manual Expense (3-level categories & Cash/Bank/UPI/Other selector)
   const [expenseDate, setExpenseDate] = useState(() => Acc.todayLocal());
@@ -291,6 +297,77 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
     setPlaceOfSupply(code);
     if (code) setIsInterState(code !== sellerStateCode);
   };
+
+  // Live available unallocated advances for the currently selected Job Card / Customer in Create Invoice modal
+  const selectedJobObj = useMemo(
+    () => (selectedJobId ? jobCards.find(j => j.id === selectedJobId || j.jobId === selectedJobId) : undefined),
+    [selectedJobId, jobCards]
+  );
+
+  const availableAdvancesForForm = useMemo(() => {
+    if (editingInvoiceId || invoiceType !== 'invoice') return [];
+    if (!selectedJobId && !selectedCustomerId && !custPhone.trim()) return [];
+    return Acc.getAvailableAdvancesForJobOrCustomer(invoicePayments, customerPaymentAllocations, {
+      jobCardId: selectedJobObj?.id || selectedJobId || undefined,
+      jobNumber: selectedJobObj?.jobId,
+      customerId: selectedCustomerId || undefined,
+      customerPhone: custPhone || undefined,
+    });
+  }, [editingInvoiceId, invoiceType, selectedJobId, selectedJobObj, selectedCustomerId, custPhone, invoicePayments, customerPaymentAllocations]);
+
+  // Reset manual override whenever customer/job or modal open changes
+  useEffect(() => {
+    setAdvanceUserEdited(false);
+  }, [isCreateInvoiceOpen, selectedJobId, selectedCustomerId, custPhone, invoiceType]);
+
+  // Auto-populate eligible Job Card advances up to invoice grandTotal (never exceeding grandTotal)
+  useEffect(() => {
+    if (!isCreateInvoiceOpen || editingInvoiceId || invoiceType !== 'invoice') {
+      setAdvanceApplyMap({});
+      return;
+    }
+    if (advanceUserEdited) return;
+    let remainingBill = Acc.round2(Math.max(0, invoiceSummary.grandTotal || 0));
+    const nextMap: Record<string, number> = {};
+    for (const adv of availableAdvancesForForm) {
+      const key = `${adv.sourceType}:${adv.sourceId}`;
+      // Auto-select advances directly linked to the Job Card; leave unlinked general customer credit opt-in (0) unless no job card
+      const shouldAutoApply = adv.matchesJobCard || !selectedJobId;
+      if (shouldAutoApply && remainingBill > 0.009) {
+        const amt = Acc.round2(Math.min(adv.availableAmount, remainingBill));
+        if (amt > 0.009) {
+          nextMap[key] = amt;
+          remainingBill = Acc.round2(Math.max(0, remainingBill - amt));
+        }
+      }
+    }
+    setAdvanceApplyMap(nextMap);
+  }, [isCreateInvoiceOpen, editingInvoiceId, invoiceType, availableAdvancesForForm, invoiceSummary.grandTotal, selectedJobId, advanceUserEdited]);
+
+  const plannedAdvanceAllocations = useMemo<Acc.AdvanceAllocationRequest[]>(() => {
+    if (editingInvoiceId || invoiceType !== 'invoice') return [];
+    let remainingBill = Acc.round2(Math.max(0, invoiceSummary.grandTotal || 0));
+    const list: Acc.AdvanceAllocationRequest[] = [];
+    for (const adv of availableAdvancesForForm) {
+      if (remainingBill <= 0.009) break;
+      const key = `${adv.sourceType}:${adv.sourceId}`;
+      const requested = Acc.round2(Math.max(0, Number(advanceApplyMap[key]) || 0));
+      if (requested <= 0.009) continue;
+      const clamped = Acc.round2(Math.min(requested, adv.availableAmount, remainingBill));
+      if (clamped > 0.009) {
+        list.push({ sourceType: adv.sourceType, sourceId: adv.sourceId, amount: clamped });
+        remainingBill = Acc.round2(Math.max(0, remainingBill - clamped));
+      }
+    }
+    return list;
+  }, [editingInvoiceId, invoiceType, availableAdvancesForForm, advanceApplyMap, invoiceSummary.grandTotal]);
+
+  const plannedAdvanceTotal = useMemo(
+    () => Acc.round2(plannedAdvanceAllocations.reduce((sum, a) => sum + a.amount, 0)),
+    [plannedAdvanceAllocations]
+  );
+
+  const plannedBalancePending = Acc.round2(Math.max(0, (invoiceSummary.grandTotal || 0) - plannedAdvanceTotal));
 
   const subtotalCalc = invoiceSummary.subtotal;
   const taxCalc = invoiceSummary.totalTax;
@@ -1120,11 +1197,34 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
       setConvertToast('Bill updated! Totals and stock recalculated.');
       setTimeout(() => setConvertToast(null), 3500);
     } else {
-      const created = addInvoice({ ...common, invoiceNumber, customerId: selectedCustomerId || `cust-${Date.now()}` });
-      setConvertToast(`${created.type === 'quotation' ? 'Quotation' : 'Invoice'} #${created.invoiceNumber} saved as Payment Pending (₹0 Paid).`);
-      setTimeout(() => setConvertToast(null), 4500);
+      const created = addInvoice(
+        { ...common, invoiceNumber, customerId: selectedCustomerId || `cust-${Date.now()}` },
+        {
+          advanceAllocations:
+            invoiceType === 'invoice' && plannedAdvanceAllocations.length > 0
+              ? plannedAdvanceAllocations
+              : undefined,
+        }
+      );
+      const advApplied = Acc.round2(created.advanceAdjusted || 0);
+      const pendingAfter = Acc.round2(Math.max(0, created.grandTotal - created.paidAmount));
+      const jobSuffix = created.type === 'invoice' && created.jobCardId ? ' Job Card updated to Payment Pending.' : '';
+      if (created.type === 'quotation') {
+        setConvertToast(`Quotation #${created.invoiceNumber} saved successfully.`);
+      } else if (advApplied > 0) {
+        setConvertToast(
+          `Invoice #${created.invoiceNumber} saved! Advance ₹${advApplied.toLocaleString('en-IN')} adjusted (no duplicate Money Flow). Balance Pending: ₹${pendingAfter.toLocaleString('en-IN')}.${jobSuffix}`
+        );
+      } else {
+        setConvertToast(
+          `Invoice #${created.invoiceNumber} saved as Payment Pending (₹0 Paid).${jobSuffix}`
+        );
+      }
+      setTimeout(() => setConvertToast(null), 5000);
     }
 
+    setAdvanceApplyMap({});
+    setAdvanceUserEdited(false);
     localStorage.removeItem('sgs_billing_draft');
     setHasPendingDraft(false);
     setIsCreateInvoiceOpen(false);
@@ -2029,79 +2129,152 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
               </div>
 
               {/* Financial Totals & Payment Summary */}
-              <div className={`p-4 rounded-xl border space-y-3 ${
-                isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
-              }`}>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div>
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Subtotal</span>
-                    <p className="font-mono font-bold text-sm mt-0.5">₹{liveViewingInvoice.subtotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                  </div>
-                  {liveViewingInvoice.billingFirm !== 'pandiyan' && (liveViewingInvoice.taxAmount || 0) > 0 && (() => {
-                    const gstRate = liveViewingInvoice.gstPercent || 18;
-                    const halfRate = (gstRate / 2).toFixed(gstRate % 2 === 0 ? 0 : 1);
-                    return (
-                      <>
+              {(() => {
+                const bd = getInvoiceAdvanceAndOtherBreakdown(liveViewingInvoice, invoicePayments);
+                const linkedJobForView = liveViewingInvoice.jobCardId
+                  ? jobCards.find(j => j.id === liveViewingInvoice.jobCardId || j.jobId === liveViewingInvoice.jobCardId)
+                  : undefined;
+                const availAdvancesForView =
+                  liveViewingInvoice.type === 'invoice' &&
+                  liveViewingInvoice.status !== 'cancelled' &&
+                  bd.balancePending > 0.009
+                    ? Acc.getAvailableAdvancesForJobOrCustomer(invoicePayments, customerPaymentAllocations, {
+                        jobCardId: linkedJobForView?.id || liveViewingInvoice.jobCardId,
+                        jobNumber: linkedJobForView?.jobId,
+                        customerId: liveViewingInvoice.customerId,
+                        customerPhone: liveViewingInvoice.customerPhone,
+                      })
+                    : [];
+                const totalAvailForView = Acc.round2(
+                  availAdvancesForView.reduce((s, a) => s + a.availableAmount, 0)
+                );
+
+                return (
+                  <div className={`p-4 rounded-xl border space-y-3 ${
+                    isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div>
+                        <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Subtotal</span>
+                        <p className="font-mono font-bold text-sm mt-0.5">₹{liveViewingInvoice.subtotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                      </div>
+                      {liveViewingInvoice.billingFirm !== 'pandiyan' && (liveViewingInvoice.taxAmount || 0) > 0 && (() => {
+                        const gstRate = liveViewingInvoice.gstPercent || 18;
+                        const halfRate = (gstRate / 2).toFixed(gstRate % 2 === 0 ? 0 : 1);
+                        return (
+                          <>
+                            <div>
+                              <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>CGST ({halfRate}%)</span>
+                              <p className="font-mono font-bold text-sm text-blue-600 mt-0.5">+₹{((liveViewingInvoice.taxAmount || 0) / 2).toFixed(2)}</p>
+                            </div>
+                            <div>
+                              <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>SGST ({halfRate}%)</span>
+                              <p className="font-mono font-bold text-sm text-blue-600 mt-0.5">+₹{((liveViewingInvoice.taxAmount || 0) / 2).toFixed(2)}</p>
+                            </div>
+                          </>
+                        );
+                      })()}
+                      {liveViewingInvoice.discount !== undefined && liveViewingInvoice.discount > 0 && (
                         <div>
-                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>CGST ({halfRate}%)</span>
-                          <p className="font-mono font-bold text-sm text-blue-600 mt-0.5">+₹{((liveViewingInvoice.taxAmount || 0) / 2).toFixed(2)}</p>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Discount</span>
+                          <p className="font-mono font-bold text-sm text-rose-600 mt-0.5">-₹{liveViewingInvoice.discount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                         </div>
+                      )}
+                      {liveViewingInvoice.roundOff !== undefined && liveViewingInvoice.roundOff !== 0 && (
                         <div>
-                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>SGST ({halfRate}%)</span>
-                          <p className="font-mono font-bold text-sm text-blue-600 mt-0.5">+₹{((liveViewingInvoice.taxAmount || 0) / 2).toFixed(2)}</p>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Round Off</span>
+                          <p className="font-mono font-bold text-sm text-slate-500 mt-0.5">{liveViewingInvoice.roundOff > 0 ? '+' : ''}₹{liveViewingInvoice.roundOff.toFixed(2)}</p>
                         </div>
-                      </>
-                    );
-                  })()}
-                  {liveViewingInvoice.discount !== undefined && liveViewingInvoice.discount > 0 && (
-                    <div>
-                      <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Discount</span>
-                      <p className="font-mono font-bold text-sm text-rose-600 mt-0.5">-₹{liveViewingInvoice.discount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                      )}
+                      <div>
+                        <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Bill Total</span>
+                        <p className="font-mono font-bold text-sm mt-0.5">₹{bd.billTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                      </div>
+                      {bd.advancePaid > 0 && (
+                        <div>
+                          <span className={isDark ? 'text-blue-400' : 'text-blue-700'}>Advance Paid</span>
+                          <p className="font-mono font-bold text-sm text-blue-600 dark:text-blue-400 mt-0.5">₹{bd.advancePaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                        </div>
+                      )}
+                      {bd.advancePaid > 0 && bd.otherPayments > 0 && (
+                        <div>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Other Payments</span>
+                          <p className="font-mono font-bold text-sm text-emerald-600 mt-0.5">₹{bd.otherPayments.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                        </div>
+                      )}
+                      <div>
+                        <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Total Paid</span>
+                        <p className="font-mono font-bold text-sm text-emerald-600 mt-0.5">₹{bd.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                      </div>
+                      <div>
+                        <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Payment Status</span>
+                        <p className="font-bold uppercase mt-0.5">{liveViewingInvoice.paymentStatus === 'unpaid' ? 'PAYMENT PENDING' : liveViewingInvoice.paymentStatus}</p>
+                      </div>
+                      {liveViewingInvoice.type === 'invoice' && liveViewingInvoice.status !== 'cancelled' && (
+                        <div>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Balance Pending</span>
+                          <p className={`font-mono font-bold text-sm mt-0.5 ${bd.balancePending > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                            ₹{bd.balancePending.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            {bd.balancePending > 0 && Acc.daysOverdue(liveViewingInvoice) > 0 && (
+                              <span className="ml-1.5 text-[10px] font-sans font-bold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded">{Acc.daysOverdue(liveViewingInvoice)} days overdue</span>
+                            )}
+                          </p>
+                        </div>
+                      )}
+                      {liveViewingInvoice.dueDate && (
+                        <div>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Due Date</span>
+                          <p className="font-mono mt-0.5">{liveViewingInvoice.dueDate}</p>
+                        </div>
+                      )}
+                      {liveViewingInvoice.customerGstin && (
+                        <div>
+                          <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Customer GSTIN</span>
+                          <p className="font-mono font-bold mt-0.5">{liveViewingInvoice.customerGstin}</p>
+                        </div>
+                      )}
                     </div>
-                  )}
-                  {liveViewingInvoice.roundOff !== undefined && liveViewingInvoice.roundOff !== 0 && (
-                    <div>
-                      <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Round Off</span>
-                      <p className="font-mono font-bold text-sm text-slate-500 mt-0.5">{liveViewingInvoice.roundOff > 0 ? '+' : ''}₹{liveViewingInvoice.roundOff.toFixed(2)}</p>
-                    </div>
-                  )}
-                  <div>
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Grand Total</span>
-                    <p className="font-mono font-bold text-sm text-emerald-600 mt-0.5">₹{liveViewingInvoice.grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+
+                    {availAdvancesForView.length > 0 && totalAvailForView > 0 && (
+                      <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                        isDark ? 'bg-blue-950/30 border-blue-800/70 text-blue-200' : 'bg-blue-50 border-blue-200 text-blue-900'
+                      }`}>
+                        <div>
+                          <p className="font-bold">
+                            Unallocated Advance Credit Available: ₹{totalAvailForView.toLocaleString('en-IN')}
+                          </p>
+                          <p className="text-[11px] opacity-85">
+                            Apply up to ₹{Math.min(totalAvailForView, bd.balancePending).toLocaleString('en-IN')} directly to this invoice without creating a duplicate Money Flow entry.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = allocateExistingAdvanceToInvoice(
+                              liveViewingInvoice.id,
+                              availAdvancesForView.map(a => ({
+                                sourceType: a.sourceType,
+                                sourceId: a.sourceId,
+                                amount: a.availableAmount,
+                              }))
+                            );
+                            if (res.success) {
+                              setConvertToast(`Advance ₹${res.totalAllocated.toLocaleString('en-IN')} applied to ${liveViewingInvoice.invoiceNumber} (no duplicate Money Flow entry).`);
+                              setTimeout(() => setConvertToast(null), 4500);
+                            } else if (res.error) {
+                              setConvertToast(res.error);
+                              setTimeout(() => setConvertToast(null), 4000);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer shrink-0 shadow-xs"
+                        >
+                          Apply Advance (₹{Math.min(totalAvailForView, bd.balancePending).toLocaleString('en-IN')})
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Amount Paid</span>
-                    <p className="font-mono font-bold text-sm text-emerald-600 mt-0.5">₹{liveViewingInvoice.paidAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                  </div>
-                  <div>
-                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Payment Status</span>
-                    <p className="font-bold uppercase mt-0.5">{liveViewingInvoice.paymentStatus}</p>
-                  </div>
-                  {liveViewingInvoice.type === 'invoice' && liveViewingInvoice.status !== 'cancelled' && Acc.amountDue(liveViewingInvoice) > 0 && (
-                    <div>
-                      <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Balance Due</span>
-                      <p className="font-mono font-bold text-sm text-rose-600 mt-0.5">
-                        ₹{Acc.amountDue(liveViewingInvoice).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        {Acc.daysOverdue(liveViewingInvoice) > 0 && (
-                          <span className="ml-1.5 text-[10px] font-sans font-bold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded">{Acc.daysOverdue(liveViewingInvoice)} days overdue</span>
-                        )}
-                      </p>
-                    </div>
-                  )}
-                  {liveViewingInvoice.dueDate && (
-                    <div>
-                      <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Due Date</span>
-                      <p className="font-mono mt-0.5">{liveViewingInvoice.dueDate}</p>
-                    </div>
-                  )}
-                  {liveViewingInvoice.customerGstin && (
-                    <div>
-                      <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Customer GSTIN</span>
-                      <p className="font-mono font-bold mt-0.5">{liveViewingInvoice.customerGstin}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Payment history (every incremental receipt / reversal recorded against this bill) */}
               {(() => {
@@ -2121,6 +2294,11 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                             <div className="min-w-0">
                               <p className={`font-semibold truncate ${pm.isReversed ? 'line-through' : ''}`}>
                                 {pm.paymentReference || 'Receipt'} · {accLabel}
+                                {(pm.isAdvance || pm.isAdvanceAllocation) && (
+                                  <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                    ADVANCE ADJUSTED
+                                  </span>
+                                )}
                                 {pm.isReversed && (
                                   <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">REVERSED</span>
                                 )}
@@ -3478,9 +3656,15 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                     />
                   </div>
 
-                  {/* Read-only Payment Collection Info Banner (Bill creation separated from payment collection) */}
+                  {/* Payment Collection & Advance Auto-Adjustment Info Banner */}
                   <div className={`sm:col-span-2 p-3 rounded-xl border text-xs ${
-                    isDark ? 'bg-amber-950/25 border-amber-800/60 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'
+                    plannedAdvanceTotal > 0
+                      ? isDark
+                        ? 'bg-blue-950/30 border-blue-800/70 text-blue-200'
+                        : 'bg-blue-50 border-blue-200 text-blue-900'
+                      : isDark
+                        ? 'bg-amber-950/25 border-amber-800/60 text-amber-200'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
                   }`}>
                     {editingInvoiceId ? (
                       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -3493,9 +3677,25 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                           </p>
                         </div>
                       </div>
+                    ) : plannedAdvanceTotal > 0 ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <p className="font-bold">
+                            Advance Adjusted: ₹{plannedAdvanceTotal.toLocaleString('en-IN')} · Balance Pending: ₹{plannedBalancePending.toLocaleString('en-IN')}
+                          </p>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                            No Duplicate Money Flow Entry
+                          </span>
+                        </div>
+                        <p className="text-[11px] opacity-85">
+                          Selected advance payment(s) were already recorded in Cash/Bank when received. Saving this invoice adjusts the balance without creating a second Money In entry.
+                        </p>
+                      </div>
                     ) : (
                       <div>
-                        <p className="font-bold">Payment Status: Payment Pending (₹0 Paid)</p>
+                        <p className="font-bold">
+                          Payment Status: {invoiceType === 'quotation' ? 'Quotation (No Money In)' : 'Payment Pending (₹0 Paid)'}
+                        </p>
                         <p className="text-[11px] opacity-85">
                           Saving this {invoiceType === 'quotation' ? 'quotation' : 'bill'} will NOT record money inflow. After saving, click <strong>Collect Payment</strong> to receive Cash, Bank, UPI, or Other payments.
                         </p>
@@ -3503,6 +3703,125 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                     )}
                   </div>
                 </div>
+
+                {/* Available Advance Payments Review & Allocation Box */}
+                {!editingInvoiceId && invoiceType === 'invoice' && availableAdvancesForForm.length > 0 && (
+                  <div className={`p-3.5 rounded-xl border space-y-2.5 ${
+                    isDark ? 'bg-slate-900/90 border-blue-800/70' : 'bg-white border-blue-200'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className={`text-xs font-bold flex items-center gap-1.5 ${isDark ? 'text-blue-300' : 'text-blue-800'}`}>
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>Available Advance Payments Found ({availableAdvancesForForm.length})</span>
+                        </p>
+                        <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          Review or adjust advance amounts to apply to this invoice. Remaining unused advance stays as customer credit.
+                        </p>
+                      </div>
+                      <span className={`text-[10px] font-mono font-bold px-2 py-1 rounded-lg border ${
+                        isDark ? 'bg-blue-950/60 border-blue-800 text-blue-300' : 'bg-blue-50 border-blue-200 text-blue-800'
+                      }`}>
+                        Applying: ₹{plannedAdvanceTotal.toLocaleString('en-IN')} / ₹{grandTotalCalc.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {availableAdvancesForForm.map(adv => {
+                        const key = `${adv.sourceType}:${adv.sourceId}`;
+                        const appliedVal = Number(advanceApplyMap[key]) || 0;
+                        const isChecked = appliedVal > 0;
+                        const accLabel = formatAccountLabel(adv.accountType, adv.bankAccountId, bankAccounts, adv.paymentMode);
+                        const remAfter = Acc.round2(Math.max(0, adv.availableAmount - appliedVal));
+                        return (
+                          <div
+                            key={key}
+                            className={`p-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                              isChecked
+                                ? isDark
+                                  ? 'bg-blue-950/30 border-blue-700/70'
+                                  : 'bg-blue-50/60 border-blue-300'
+                                : isDark
+                                  ? 'bg-slate-950 border-slate-800'
+                                  : 'bg-slate-50 border-slate-200'
+                            }`}
+                          >
+                            <label className="flex items-start gap-2.5 cursor-pointer min-w-0 flex-1">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  setAdvanceUserEdited(true);
+                                  if (e.target.checked) {
+                                    const otherApplied = Object.entries(advanceApplyMap)
+                                      .filter(([k]) => k !== key)
+                                      .reduce((s, [, v]) => s + (Number(v) || 0), 0);
+                                    const billRoom = Acc.round2(Math.max(0, grandTotalCalc - otherApplied));
+                                    const nextVal = Acc.round2(Math.min(adv.availableAmount, billRoom));
+                                    setAdvanceApplyMap(prev => ({ ...prev, [key]: nextVal }));
+                                  } else {
+                                    setAdvanceApplyMap(prev => ({ ...prev, [key]: 0 }));
+                                  }
+                                }}
+                                className="mt-0.5 rounded border-slate-400 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-bold">{adv.paymentReference || 'ADV'}</span>
+                                  <span className="text-[10px] font-mono text-slate-400">{adv.date}</span>
+                                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">
+                                    {accLabel}
+                                  </span>
+                                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                    adv.matchesJobCard
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  }`}>
+                                    {adv.matchesJobCard ? 'Job Card Advance' : 'Customer Credit'}
+                                  </span>
+                                </div>
+                                <p className={`text-[10.5px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                  Available: <strong className="font-mono">₹{adv.availableAmount.toLocaleString('en-IN')}</strong>
+                                  {adv.alreadyAllocated > 0 && ` (of ₹${adv.originalAmount.toLocaleString('en-IN')})`}
+                                  {remAfter > 0 && isChecked && (
+                                    <span className="ml-2 text-blue-500 font-semibold">
+                                      · ₹{remAfter.toLocaleString('en-IN')} remains as credit
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </label>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[11px] font-semibold text-slate-500">Apply ₹</span>
+                              <input
+                                type="number"
+                                min="0"
+                                max={adv.availableAmount}
+                                step="any"
+                                value={appliedVal || ''}
+                                onChange={(e) => {
+                                  setAdvanceUserEdited(true);
+                                  const raw = Math.max(0, Number(e.target.value) || 0);
+                                  const otherApplied = Object.entries(advanceApplyMap)
+                                    .filter(([k]) => k !== key)
+                                    .reduce((s, [, v]) => s + (Number(v) || 0), 0);
+                                  const billRoom = Acc.round2(Math.max(0, grandTotalCalc - otherApplied));
+                                  const clamped = Acc.round2(Math.min(raw, adv.availableAmount, billRoom));
+                                  setAdvanceApplyMap(prev => ({ ...prev, [key]: clamped }));
+                                }}
+                                placeholder="0"
+                                className={`w-24 rounded-lg px-2 py-1 text-xs font-mono font-bold text-right border focus:outline-none ${
+                                  isDark ? 'bg-slate-900 border-slate-700 text-blue-300' : 'bg-white border-slate-300 text-blue-800'
+                                }`}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {invoiceFormError && (
@@ -3567,7 +3886,11 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                     ? 'Update Bill & Recalculate Totals'
                     : invoiceType === 'quotation'
                       ? 'Save Quotation'
-                      : 'Save Invoice (Payment Pending)'}
+                      : plannedAdvanceTotal > 0 && plannedBalancePending <= 0.009
+                        ? `Save Invoice (Settled via Advance ₹${plannedAdvanceTotal.toLocaleString('en-IN')})`
+                        : plannedAdvanceTotal > 0
+                          ? `Save Invoice (Adv ₹${plannedAdvanceTotal.toLocaleString('en-IN')} · Due ₹${plannedBalancePending.toLocaleString('en-IN')})`
+                          : 'Save Invoice (Payment Pending)'}
                 </button>
               </div>
             </form>
@@ -4116,20 +4439,39 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                       <span>{printableInvoice.roundOff > 0 ? '+' : ''}₹{printableInvoice.roundOff.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between font-black text-xs border-t border-slate-300 pt-1 text-slate-900">
-                    <span>Grand Total:</span>
-                    <span className="font-mono">₹{formatInr(printableInvoice.grandTotal, true)}</span>
-                  </div>
-                  <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>Paid Amount:</span>
-                    <span className="font-mono">₹{formatInr(printableInvoice.paidAmount, true)}</span>
-                  </div>
-                  {Acc.round2(printableInvoice.grandTotal - printableInvoice.paidAmount) > 0 && (
-                    <div className="flex justify-between text-rose-700 font-bold border-t border-dashed border-slate-300 pt-0.5">
-                      <span>Balance Due:</span>
-                      <span className="font-mono">₹{formatInr(Acc.round2(Math.max(0, printableInvoice.grandTotal - printableInvoice.paidAmount)), true)}</span>
-                    </div>
-                  )}
+                  {(() => {
+                    const pBd = getInvoiceAdvanceAndOtherBreakdown(printableInvoice, invoicePayments);
+                    return (
+                      <>
+                        <div className="flex justify-between font-black text-xs border-t border-slate-300 pt-1 text-slate-900">
+                          <span>Bill Total:</span>
+                          <span className="font-mono">₹{formatInr(pBd.billTotal, true)}</span>
+                        </div>
+                        {pBd.advancePaid > 0 && (
+                          <div className="flex justify-between text-blue-700 font-semibold">
+                            <span>Advance Paid:</span>
+                            <span className="font-mono">₹{formatInr(pBd.advancePaid, true)}</span>
+                          </div>
+                        )}
+                        {pBd.advancePaid > 0 && pBd.otherPayments > 0 && (
+                          <div className="flex justify-between text-emerald-700 font-semibold">
+                            <span>Other Payments:</span>
+                            <span className="font-mono">₹{formatInr(pBd.otherPayments, true)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between text-emerald-700 font-bold">
+                          <span>Total Paid:</span>
+                          <span className="font-mono">₹{formatInr(pBd.totalPaid, true)}</span>
+                        </div>
+                        {pBd.balancePending > 0 && (
+                          <div className="flex justify-between text-rose-700 font-bold border-t border-dashed border-slate-300 pt-0.5">
+                            <span>Balance Pending:</span>
+                            <span className="font-mono">₹{formatInr(pBd.balancePending, true)}</span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 

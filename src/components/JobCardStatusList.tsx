@@ -163,17 +163,6 @@ export const JobCardStatusList: React.FC<JobCardStatusListProps> = ({
       accentColor: 'text-emerald-500'
     },
     {
-      id: 'delivered',
-      title: 'Delivered',
-      matcher: (j) => j.status === 'delivered',
-      icon: Truck,
-      badgeBg: isDark ? 'bg-slate-800' : 'bg-slate-200',
-      badgeText: isDark ? 'text-slate-300' : 'text-slate-800',
-      borderColor: isDark ? 'border-slate-700' : 'border-slate-300',
-      headerBg: isDark ? 'bg-slate-900/60' : 'bg-slate-100/70',
-      accentColor: 'text-slate-500'
-    },
-    {
       id: 'hold',
       title: 'On Hold',
       matcher: (j) => j.status === 'hold',
@@ -270,13 +259,15 @@ export const JobCardStatusList: React.FC<JobCardStatusListProps> = ({
     }
   };
 
-  // Sort job cards by latest activity, newest first
+  // Sort active job cards (excluding Call Closed & Delivered) by latest activity, newest first
   const sortedJobs = useMemo(() => {
-    return [...jobCards].sort((a, b) => {
-      const timeB = new Date(b.updatedAt || b.intakeDate).getTime();
-      const timeA = new Date(a.updatedAt || a.intakeDate).getTime();
-      return timeB - timeA;
-    });
+    return jobCards
+      .filter(j => j.status !== 'delivered')
+      .sort((a, b) => {
+        const timeB = new Date(b.updatedAt || b.intakeDate).getTime();
+        const timeA = new Date(a.updatedAt || a.intakeDate).getTime();
+        return timeB - timeA;
+      });
   }, [jobCards]);
 
   // Filter jobs based on search query

@@ -28,7 +28,7 @@ import { useSgs } from '../context/SgsContext';
 
 import { PWAInstallButton } from './PWAInstallButton';
 
-export type NavTab = 'dashboard' | 'customers' | 'leads' | 'jobs' | 'job_card_list' | 'allocation' | 'quotations' | 'price_calculator' | 'inventory' | 'vendors' | 'billing' | 'money_flow' | 'reports' | 'employees' | 'admin';
+export type NavTab = 'dashboard' | 'customers' | 'leads' | 'jobs' | 'job_card_list' | 'call_closed' | 'allocation' | 'quotations' | 'price_calculator' | 'inventory' | 'vendors' | 'billing' | 'money_flow' | 'reports' | 'employees' | 'admin';
 
 interface NavbarProps {
   activeTab: NavTab;

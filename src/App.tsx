@@ -277,9 +277,15 @@ function SgsAppContent() {
           />
         )}
 
-        {(activeTab === 'jobs' || activeTab === 'job_card_list') && (
+        {(activeTab === 'jobs' || activeTab === 'job_card_list' || activeTab === 'call_closed') && (
           <JobCardManager
-            initialSubTab={activeTab === 'job_card_list' ? 'list' : 'cards'}
+            initialSubTab={
+              activeTab === 'call_closed'
+                ? 'call_closed'
+                : activeTab === 'job_card_list'
+                  ? 'list'
+                  : 'cards'
+            }
             isCreateModalOpen={isNewJobModalOpen}
             setIsCreateModalOpen={setIsNewJobModalOpen}
             preselectedCustomer={preselectedCustomer}

@@ -25,6 +25,8 @@ import type {
   Invoice,
   InvoiceItem,
   InvoicePaymentRecord,
+  JobCard,
+  JobStatus,
   PaymentAccountType,
   PaymentMode,
   PaymentModeChoice,
@@ -484,14 +486,22 @@ export function recordStockMovementTx(
 
 // ------------------------------------------------------------------ invoices
 
-export function addInvoiceTx(s: LedgerState, data: Omit<Invoice, 'id'>): { state: LedgerState; invoice: Invoice } {
+export function addInvoiceTx(
+  s: LedgerState,
+  data: Omit<Invoice, 'id'>,
+  options?: { skipInitialCashFlow?: boolean }
+): { state: LedgerState; invoice: Invoice } {
   const pay = normalizePayment(data.paidAmount, data.grandTotal);
   const purchaseCostTotal = data.purchaseCostTotal ?? purchaseCostOf(data.items);
+  const advanceAdjusted = data.status === 'cancelled'
+    ? 0
+    : round2(Math.min(pay.paid, Math.max(0, Number(data.advanceAdjusted) || 0)));
   const inv: Invoice = {
     ...data,
     billingFirm: data.billingFirm || 'sgs',
     id: uid('inv-doc'),
     paidAmount: data.status === 'cancelled' ? 0 : pay.paid,
+    advanceAdjusted,
     paymentStatus: data.status === 'cancelled' ? 'cancelled' : pay.status,
     purchaseCostTotal,
     manualExtraCost: data.manualExtraCost ?? 0,
@@ -508,13 +518,14 @@ export function addInvoiceTx(s: LedgerState, data: Omit<Invoice, 'id'>): { state
   };
   inv.appliedStock = out.applied;
 
-  if (inv.paidAmount > 0 && inv.status !== 'cancelled') {
+  const cashPortion = round2(Math.max(0, inv.paidAmount - advanceAdjusted));
+  if (!options?.skipInitialCashFlow && cashPortion > 0 && inv.status !== 'cancelled') {
     st = addCash(st, {
       date: inv.date,
       type: 'income',
       category: inv.type === 'invoice' ? 'Service Charge' : 'Advance Payment',
       description: `Customer: ${inv.customerName} (${inv.invoiceNumber}) [${inv.billingFirm === 'pandiyan' ? 'Pandiyan Computers' : 'SGS'}]`,
-      amount: inv.paidAmount,
+      amount: cashPortion,
       paymentMode: inv.paymentMode,
       referenceId: inv.id,
       referenceNumber: inv.paymentReference,
@@ -1702,32 +1713,125 @@ export function reverseInvoicePaymentTx(
   s: LedgerState,
   invoicePayments: InvoicePaymentRecord[],
   paymentRecordId: string,
-  reason = 'Payment reversed by Admin'
-): { state: LedgerState; invoicePayments: InvoicePaymentRecord[] } {
+  reason = 'Payment reversed by Admin',
+  customerAllocations?: CustomerPaymentAllocation[]
+): { state: LedgerState; invoicePayments: InvoicePaymentRecord[]; customerAllocations?: CustomerPaymentAllocation[] } {
   const now = new Date().toISOString();
   const target = invoicePayments.find(p => p.id === paymentRecordId && !p.isReversed);
 
   if (target) {
-    const nextPayments = invoicePayments.map(p =>
-      p.id === target.id ? { ...p, isReversed: true, reversedAt: now, reversalReason: reason } : p
-    );
+    // Reversing an advance allocation simply returns that credit to the original advance — NEVER reverse original cashFlow!
+    if (target.isAdvanceAllocation) {
+      let nextPayments = invoicePayments.map(p =>
+        p.id === target.id ? { ...p, isReversed: true, reversedAt: now, reversalReason: reason } : p
+      );
+      if (target.sourceAdvanceId) {
+        const remainingAllocated = round2(
+          nextPayments
+            .filter(p => !p.isReversed && p.isAdvanceAllocation && p.sourceAdvanceId === target.sourceAdvanceId)
+            .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+        );
+        nextPayments = nextPayments.map(p =>
+          p.id === target.sourceAdvanceId ? { ...p, allocatedAmount: remainingAllocated } : p
+        );
+      }
+      let nextCustomerAllocations = customerAllocations;
+      if (target.sourceAllocationId && customerAllocations) {
+        nextCustomerAllocations = customerAllocations.map(a => {
+          if (a.id !== target.sourceAllocationId) return a;
+          const nextAllocTotal = round2(Math.max(0, (a.allocatedTotal || 0) - target.amount));
+          const nextUnalloc = round2(Math.max(0, (a.totalAmount || 0) - nextAllocTotal));
+          let removed = false;
+          const nextItems = (a.allocations || []).filter(item => {
+            if (!removed && item.invoiceId === target.invoiceId && Math.abs(item.amount - target.amount) < 0.01) {
+              removed = true;
+              return false;
+            }
+            return true;
+          });
+          return { ...a, allocatedTotal: nextAllocTotal, unallocatedAmount: nextUnalloc, allocations: nextItems };
+        });
+      }
+      const nextInvoices = target.invoiceId
+        ? s.invoices.map(inv => {
+            if (inv.id !== target.invoiceId) return inv;
+            const reducedPaid = Math.max(0, round2((inv.paidAmount || 0) - target.amount));
+            const reducedAdv = Math.max(0, round2((inv.advanceAdjusted || 0) - target.amount));
+            const pay = normalizePayment(reducedPaid, inv.grandTotal);
+            return {
+              ...inv,
+              paidAmount: pay.paid,
+              advanceAdjusted: reducedAdv,
+              paymentStatus: inv.status === 'cancelled' ? ('cancelled' as const) : pay.status,
+            };
+          })
+        : s.invoices;
+      return {
+        state: { ...s, invoices: nextInvoices },
+        invoicePayments: nextPayments,
+        customerAllocations: nextCustomerAllocations,
+      };
+    }
+
+    // Standard payment or original unlinked advance reversal
+    const childAllocations = !target.invoiceId
+      ? invoicePayments.filter(p => !p.isReversed && p.isAdvanceAllocation && p.sourceAdvanceId === target.id)
+      : [];
+    const childIds = new Set(childAllocations.map(c => c.id));
+
+    const nextPayments = invoicePayments.map(p => {
+      if (p.id === target.id) {
+        return { ...p, isReversed: true, reversedAt: now, reversalReason: reason, allocatedAmount: 0 };
+      }
+      if (childIds.has(p.id)) {
+        return { ...p, isReversed: true, reversedAt: now, reversalReason: `Source advance reversed: ${reason}` };
+      }
+      return p;
+    });
+
     const nextCashFlow = s.cashFlow.map(c =>
       c.id === target.cashFlowEntryId || c.paymentRecordId === target.id
         ? { ...c, isReversed: true, reversedAt: now, reversalReason: reason }
         : c
     );
-    let nextInvoices = s.invoices;
+
+    const invoiceReductionMap = new Map<string, { paid: number; adv: number }>();
     if (target.invoiceId) {
-      nextInvoices = s.invoices.map(inv => {
-        if (inv.id !== target.invoiceId) return inv;
-        const reduced = Math.max(0, round2((inv.paidAmount || 0) - target.amount));
-        const pay = normalizePayment(reduced, inv.grandTotal);
-        return { ...inv, paidAmount: pay.paid, paymentStatus: inv.status === 'cancelled' ? 'cancelled' : pay.status };
+      invoiceReductionMap.set(target.invoiceId, {
+        paid: target.amount,
+        adv: target.isAdvance ? target.amount : 0,
       });
     }
+    childAllocations.forEach(c => {
+      if (!c.invoiceId) return;
+      const cur = invoiceReductionMap.get(c.invoiceId) || { paid: 0, adv: 0 };
+      invoiceReductionMap.set(c.invoiceId, {
+        paid: round2(cur.paid + c.amount),
+        adv: round2(cur.adv + c.amount),
+      });
+    });
+
+    const nextInvoices =
+      invoiceReductionMap.size > 0
+        ? s.invoices.map(inv => {
+            const red = invoiceReductionMap.get(inv.id);
+            if (!red) return inv;
+            const reduced = Math.max(0, round2((inv.paidAmount || 0) - red.paid));
+            const reducedAdv = Math.max(0, round2((inv.advanceAdjusted || 0) - red.adv));
+            const pay = normalizePayment(reduced, inv.grandTotal);
+            return {
+              ...inv,
+              paidAmount: pay.paid,
+              advanceAdjusted: reducedAdv,
+              paymentStatus: inv.status === 'cancelled' ? ('cancelled' as const) : pay.status,
+            };
+          })
+        : s.invoices;
+
     return {
       state: { ...s, invoices: nextInvoices, cashFlow: nextCashFlow },
       invoicePayments: nextPayments,
+      customerAllocations,
     };
   }
 
@@ -2084,4 +2188,637 @@ export function recordVendorPaymentTx(
     duplicate: false,
   };
 }
+
+// ------------------------------------------------------------------ advance allocation & job billing sync
+
+const normalizePhoneTail10 = (phone?: string): string => {
+  const digits = (phone || '').replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+};
+
+/**
+ * Returns the remaining unallocated balance of an original advance payment record.
+ * Derived directly from active child `isAdvanceAllocation` records so an advance can NEVER be double-allocated.
+ */
+export function getAdvanceRemainingAmount(
+  advance: InvoicePaymentRecord,
+  allInvoicePayments: InvoicePaymentRecord[]
+): number {
+  if (advance.isReversed || advance.invoiceId || advance.isAdvanceAllocation) return 0;
+  const allocated = allInvoicePayments
+    .filter(p => !p.isReversed && p.isAdvanceAllocation && p.sourceAdvanceId === advance.id)
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  return round2(Math.max(0, (Number(advance.amount) || 0) - allocated));
+}
+
+export interface AvailableAdvanceOption {
+  sourceType: 'payment' | 'allocation';
+  sourceId: string;
+  date: string;
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  paymentReference?: string;
+  transactionRef?: string;
+  notes?: string;
+  jobCardId?: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  originalAmount: number;
+  alreadyAllocated: number;
+  availableAmount: number;
+  matchesJobCard: boolean;
+}
+
+export function getAvailableAdvancesForJobOrCustomer(
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  query: {
+    jobCardId?: string;
+    jobNumber?: string;
+    customerId?: string;
+    customerPhone?: string;
+  }
+): AvailableAdvanceOption[] {
+  const qPhone = normalizePhoneTail10(query.customerPhone);
+  const results: AvailableAdvanceOption[] = [];
+
+  for (const p of invoicePayments) {
+    if (p.isReversed || p.invoiceId || p.isAdvanceAllocation || p.allocationId) continue;
+    const matchesJob = Boolean(
+      p.jobCardId &&
+        ((query.jobCardId && p.jobCardId === query.jobCardId) ||
+          (query.jobNumber && p.jobCardId === query.jobNumber))
+    );
+    const matchesCust = Boolean(
+      (query.customerId && p.customerId && p.customerId === query.customerId) ||
+        (qPhone && normalizePhoneTail10(p.customerPhone) === qPhone)
+    );
+    if (!matchesJob && !matchesCust) continue;
+
+    const available = getAdvanceRemainingAmount(p, invoicePayments);
+    if (available <= 0.009) continue;
+    const orig = round2(Number(p.amount) || 0);
+    results.push({
+      sourceType: 'payment',
+      sourceId: p.id,
+      date: p.date,
+      paymentMode: p.paymentMode,
+      paymentModeChoice: p.paymentModeChoice,
+      accountType: p.accountType,
+      bankAccountId: p.bankAccountId,
+      bankAccountName: p.bankAccountName,
+      paymentReference: p.paymentReference,
+      transactionRef: p.transactionRef,
+      notes: p.notes,
+      jobCardId: p.jobCardId,
+      customerId: p.customerId,
+      customerName: p.customerName,
+      customerPhone: p.customerPhone,
+      originalAmount: orig,
+      alreadyAllocated: round2(Math.max(0, orig - available)),
+      availableAmount: available,
+      matchesJobCard: matchesJob,
+    });
+  }
+
+  for (const alloc of customerAllocations) {
+    if (alloc.isReversed) continue;
+    const available = round2(Math.max(0, Number(alloc.unallocatedAmount) || 0));
+    if (available <= 0.009) continue;
+    const matchesJob = Boolean(
+      alloc.jobCardId &&
+        ((query.jobCardId && alloc.jobCardId === query.jobCardId) ||
+          (query.jobNumber && alloc.jobCardId === query.jobNumber))
+    );
+    const matchesCust = Boolean(
+      (query.customerId && alloc.customerId && alloc.customerId === query.customerId) ||
+        (qPhone && normalizePhoneTail10(alloc.customerPhone) === qPhone)
+    );
+    if (!matchesJob && !matchesCust) continue;
+
+    results.push({
+      sourceType: 'allocation',
+      sourceId: alloc.id,
+      date: alloc.date,
+      paymentMode: alloc.paymentMode,
+      accountType: alloc.accountType,
+      bankAccountId: alloc.bankAccountId,
+      bankAccountName: alloc.bankAccountName,
+      paymentReference: alloc.transactionRef || alloc.id.slice(-8).toUpperCase(),
+      transactionRef: alloc.transactionRef,
+      notes: alloc.notes,
+      jobCardId: alloc.jobCardId,
+      customerId: alloc.customerId,
+      customerName: alloc.customerName,
+      customerPhone: alloc.customerPhone,
+      originalAmount: round2(Number(alloc.totalAmount) || 0),
+      alreadyAllocated: round2(Number(alloc.allocatedTotal) || 0),
+      availableAmount: available,
+      matchesJobCard: matchesJob,
+    });
+  }
+
+  // Prioritize advances directly linked to the Job Card, then FIFO by date
+  return results.sort((a, b) => {
+    if (a.matchesJobCard !== b.matchesJobCard) return a.matchesJobCard ? -1 : 1;
+    return (a.date || '').localeCompare(b.date || '');
+  });
+}
+
+export interface AdvanceAllocationRequest {
+  sourceType: 'payment' | 'allocation';
+  sourceId: string;
+  amount: number;
+}
+
+/**
+ * Allocates one or more existing unallocated advance receipts / customer credits onto an invoice.
+ * ZERO new CashFlowEntry records are created because money was already recorded when the advance was received.
+ */
+export function allocateAdvancesToInvoiceTx(
+  s: LedgerState,
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  input: {
+    invoiceId: string;
+    allocations: AdvanceAllocationRequest[];
+    createdBy?: string;
+  }
+): {
+  state: LedgerState;
+  invoicePayments: InvoicePaymentRecord[];
+  customerAllocations: CustomerPaymentAllocation[];
+  createdRecords: InvoicePaymentRecord[];
+  totalAllocated: number;
+} {
+  const inv = s.invoices.find(i => i.id === input.invoiceId);
+  if (!inv || inv.type !== 'invoice' || inv.status === 'cancelled') {
+    return {
+      state: s,
+      invoicePayments,
+      customerAllocations,
+      createdRecords: [],
+      totalAllocated: 0,
+    };
+  }
+
+  let remainingInvoiceDue = round2(Math.max(0, (Number(inv.grandTotal) || 0) - (Number(inv.paidAmount) || 0)));
+  if (remainingInvoiceDue <= 0.009 || !input.allocations || input.allocations.length === 0) {
+    return {
+      state: s,
+      invoicePayments,
+      customerAllocations,
+      createdRecords: [],
+      totalAllocated: 0,
+    };
+  }
+
+  let nextPayments = [...invoicePayments];
+  let nextAllocations = [...customerAllocations];
+  const createdRecords: InvoicePaymentRecord[] = [];
+  let totalAllocated = 0;
+  const now = new Date().toISOString();
+
+  for (const req of input.allocations) {
+    if (remainingInvoiceDue <= 0.009) break;
+    const requestedAmt = round2(Math.max(0, Number(req.amount) || 0));
+    if (requestedAmt <= 0.009) continue;
+
+    if (req.sourceType === 'payment') {
+      const src = nextPayments.find(p => p.id === req.sourceId && !p.isReversed && !p.invoiceId && !p.isAdvanceAllocation);
+      if (!src) continue;
+      const available = getAdvanceRemainingAmount(src, nextPayments);
+      if (available <= 0.009) continue;
+
+      const applyAmt = round2(Math.min(requestedAmt, available, remainingInvoiceDue));
+      if (applyAmt <= 0.009) continue;
+
+      const allocRec: InvoicePaymentRecord = {
+        id: uid('invpay-adv'),
+        paymentReference: src.paymentReference || `ADV-${src.id.slice(-6).toUpperCase()}`,
+        uniqueSourceKey: `advalloc:${src.id}:${inv.id}:${Date.now()}:${createdRecords.length}`,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        jobCardId: inv.jobCardId || src.jobCardId,
+        customerId: inv.customerId || src.customerId,
+        customerName: inv.customerName || src.customerName,
+        customerPhone: inv.customerPhone || src.customerPhone,
+        amount: applyAmt,
+        date: src.date,
+        paymentMode: src.paymentMode,
+        paymentModeChoice: src.paymentModeChoice,
+        accountType: src.accountType,
+        bankAccountId: src.accountType === 'bank' ? src.bankAccountId : undefined,
+        bankAccountName: src.bankAccountName,
+        transactionRef: src.transactionRef,
+        notes: `Advance adjusted from receipt ${src.paymentReference || src.date}${src.notes ? ` (${src.notes})` : ''}`,
+        isAdvance: true,
+        isAdvanceAllocation: true,
+        sourceAdvanceId: src.id,
+        cashFlowEntryId: src.cashFlowEntryId,
+        createdBy: input.createdBy || 'CRM User',
+        createdAt: now,
+      };
+
+      nextPayments = [allocRec, ...nextPayments];
+      const newSourceAllocated = round2(
+        nextPayments
+          .filter(p => !p.isReversed && p.isAdvanceAllocation && p.sourceAdvanceId === src.id)
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+      );
+      nextPayments = nextPayments.map(p =>
+        p.id === src.id ? { ...p, allocatedAmount: newSourceAllocated } : p
+      );
+
+      createdRecords.push(allocRec);
+      totalAllocated = round2(totalAllocated + applyAmt);
+      remainingInvoiceDue = round2(Math.max(0, remainingInvoiceDue - applyAmt));
+    } else if (req.sourceType === 'allocation') {
+      const alloc = nextAllocations.find(a => a.id === req.sourceId && !a.isReversed);
+      if (!alloc) continue;
+      const available = round2(Math.max(0, Number(alloc.unallocatedAmount) || 0));
+      if (available <= 0.009) continue;
+
+      const applyAmt = round2(Math.min(requestedAmt, available, remainingInvoiceDue));
+      if (applyAmt <= 0.009) continue;
+
+      const allocRec: InvoicePaymentRecord = {
+        id: uid('invpay-adv'),
+        paymentReference: alloc.transactionRef || `CR-${alloc.id.slice(-6).toUpperCase()}`,
+        uniqueSourceKey: `custcralloc:${alloc.id}:${inv.id}:${Date.now()}:${createdRecords.length}`,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        jobCardId: inv.jobCardId || alloc.jobCardId,
+        customerId: inv.customerId || alloc.customerId,
+        customerName: inv.customerName || alloc.customerName,
+        customerPhone: inv.customerPhone || alloc.customerPhone,
+        amount: applyAmt,
+        date: alloc.date,
+        paymentMode: alloc.paymentMode,
+        accountType: alloc.accountType,
+        bankAccountId: alloc.accountType === 'bank' ? alloc.bankAccountId : undefined,
+        bankAccountName: alloc.bankAccountName,
+        transactionRef: alloc.transactionRef,
+        notes: `Customer advance credit adjusted (${alloc.date})${alloc.notes ? ` — ${alloc.notes}` : ''}`,
+        isAdvance: true,
+        isAdvanceAllocation: true,
+        sourceAllocationId: alloc.id,
+        allocationId: alloc.id,
+        cashFlowEntryId: alloc.cashFlowEntryId,
+        createdBy: input.createdBy || 'CRM User',
+        createdAt: now,
+      };
+
+      nextPayments = [allocRec, ...nextPayments];
+      nextAllocations = nextAllocations.map(a => {
+        if (a.id !== alloc.id) return a;
+        const nextAllocatedTotal = round2((a.allocatedTotal || 0) + applyAmt);
+        const nextUnallocated = round2(Math.max(0, (a.totalAmount || 0) - nextAllocatedTotal));
+        return {
+          ...a,
+          allocatedTotal: nextAllocatedTotal,
+          unallocatedAmount: nextUnallocated,
+          allocations: [
+            ...(a.allocations || []),
+            { invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: applyAmt },
+          ],
+        };
+      });
+
+      createdRecords.push(allocRec);
+      totalAllocated = round2(totalAllocated + applyAmt);
+      remainingInvoiceDue = round2(Math.max(0, remainingInvoiceDue - applyAmt));
+    }
+  }
+
+  if (totalAllocated <= 0) {
+    return {
+      state: s,
+      invoicePayments,
+      customerAllocations,
+      createdRecords: [],
+      totalAllocated: 0,
+    };
+  }
+
+  const nextInvoices = s.invoices.map(i => {
+    if (i.id !== inv.id) return i;
+    const newPaid = round2((Number(i.paidAmount) || 0) + totalAllocated);
+    const pay = normalizePayment(newPaid, i.grandTotal);
+    const newAdv = round2(Math.min(pay.paid, (Number(i.advanceAdjusted) || 0) + totalAllocated));
+    return {
+      ...i,
+      paidAmount: pay.paid,
+      advanceAdjusted: newAdv,
+      paymentStatus: pay.status,
+      paymentMode: createdRecords[0]?.paymentMode || i.paymentMode,
+    };
+  });
+
+  // Note: s.cashFlow is intentionally untouched — zero duplicate Money Flow entries!
+  return {
+    state: { ...s, invoices: nextInvoices },
+    invoicePayments: nextPayments,
+    customerAllocations: nextAllocations,
+    createdRecords,
+    totalAllocated,
+  };
+}
+
+/**
+ * Releases any advance allocations linked to an invoice back to available unallocated advance credit.
+ */
+export function releaseInvoiceAdvanceAllocationsTx(
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  invoiceId: string,
+  mode: 'cancel' | 'delete',
+  reason = 'Invoice cancelled — advance released to credit'
+): {
+  invoicePayments: InvoicePaymentRecord[];
+  customerAllocations: CustomerPaymentAllocation[];
+  releasedAmount: number;
+} {
+  const activeAdvAllocs = invoicePayments.filter(
+    p => p.invoiceId === invoiceId && !p.isReversed && p.isAdvanceAllocation
+  );
+  if (activeAdvAllocs.length === 0) {
+    return { invoicePayments, customerAllocations, releasedAmount: 0 };
+  }
+
+  const now = new Date().toISOString();
+  const activeIds = new Set(activeAdvAllocs.map(p => p.id));
+  const releasedAmount = round2(activeAdvAllocs.reduce((sum, p) => sum + (Number(p.amount) || 0), 0));
+  const affectedSourceAdvanceIds = new Set(activeAdvAllocs.map(p => p.sourceAdvanceId).filter(Boolean) as string[]);
+
+  let nextPayments: InvoicePaymentRecord[];
+  if (mode === 'delete') {
+    nextPayments = invoicePayments.filter(p => !activeIds.has(p.id));
+  } else {
+    nextPayments = invoicePayments.map(p =>
+      activeIds.has(p.id) ? { ...p, isReversed: true, reversedAt: now, reversalReason: reason } : p
+    );
+  }
+
+  if (affectedSourceAdvanceIds.size > 0) {
+    nextPayments = nextPayments.map(p => {
+      if (!affectedSourceAdvanceIds.has(p.id)) return p;
+      const stillAllocated = round2(
+        nextPayments
+          .filter(c => !c.isReversed && c.isAdvanceAllocation && c.sourceAdvanceId === p.id)
+          .reduce((sum, c) => sum + (Number(c.amount) || 0), 0)
+      );
+      return { ...p, allocatedAmount: stillAllocated };
+    });
+  }
+
+  const allocReleaseById = new Map<string, number>();
+  activeAdvAllocs.forEach(p => {
+    if (!p.sourceAllocationId) return;
+    allocReleaseById.set(p.sourceAllocationId, round2((allocReleaseById.get(p.sourceAllocationId) || 0) + (Number(p.amount) || 0)));
+  });
+
+  const nextCustomerAllocations =
+    allocReleaseById.size > 0
+      ? customerAllocations.map(a => {
+          const rel = allocReleaseById.get(a.id);
+          if (!rel) return a;
+          const nextAllocTotal = round2(Math.max(0, (a.allocatedTotal || 0) - rel));
+          const nextUnalloc = round2(Math.max(0, (a.totalAmount || 0) - nextAllocTotal));
+          return {
+            ...a,
+            allocatedTotal: nextAllocTotal,
+            unallocatedAmount: nextUnalloc,
+            allocations: (a.allocations || []).filter(item => item.invoiceId !== invoiceId),
+          };
+        })
+      : customerAllocations;
+
+  return {
+    invoicePayments: nextPayments,
+    customerAllocations: nextCustomerAllocations,
+    releasedAmount,
+  };
+}
+
+/**
+ * Cancels an invoice safely:
+ * - Restores deducted stock
+ * - Releases allocated advances back to unallocated credit (NO spurious cash refund for advance!)
+ * - Records cash refund ONLY for direct post-invoice payments that were collected on this invoice
+ */
+export function cancelInvoiceWithAdvancesTx(
+  s: LedgerState,
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  id: string,
+  reason = 'Cancelled by Admin'
+): {
+  state: LedgerState;
+  invoicePayments: InvoicePaymentRecord[];
+  customerAllocations: CustomerPaymentAllocation[];
+  releasedAdvanceAmount: number;
+  refundedDirectAmount: number;
+} {
+  const inv = s.invoices.find(i => i.id === id);
+  if (!inv || inv.status === 'cancelled') {
+    return {
+      state: s,
+      invoicePayments,
+      customerAllocations,
+      releasedAdvanceAmount: 0,
+      refundedDirectAmount: 0,
+    };
+  }
+
+  const released = releaseInvoiceAdvanceAllocationsTx(
+    invoicePayments,
+    customerAllocations,
+    id,
+    'cancel',
+    `Invoice ${inv.invoiceNumber} cancelled — advance returned to unallocated credit`
+  );
+
+  const directPaid = round2(Math.max(0, (Number(inv.paidAmount) || 0) - released.releasedAmount));
+  let st: LedgerState = s;
+
+  // Put back stock deducted by this invoice
+  appliedLines(inv, s.inventory).forEach((qty, itemId) => {
+    st = moveStock(st, itemId, 'in', qty, { reason: `Invoice cancelled: ${inv.invoiceNumber}`, referenceInvoiceId: id });
+  });
+
+  // Refund ONLY direct post-invoice payments (never double-refund released advance)
+  if (directPaid > 0) {
+    st = addCash(st, {
+      date: todayLocal(),
+      type: 'expense',
+      category: 'Customer Refund',
+      description: `Refund - cancelled ${inv.invoiceNumber} (${inv.customerName})`,
+      amount: directPaid,
+      paymentMode: inv.paymentMode,
+      referenceId: id,
+    });
+  }
+
+  const now = new Date().toISOString();
+  const finalPayments = released.invoicePayments.map(p =>
+    p.invoiceId === id && !p.isReversed && !p.isAdvanceAllocation
+      ? { ...p, isReversed: true, reversedAt: now, reversalReason: `Invoice ${inv.invoiceNumber} cancelled` }
+      : p
+  );
+
+  const reasonParts: string[] = [reason];
+  if (directPaid > 0) reasonParts.push(`refund ₹${round2(directPaid)} recorded`);
+  if (released.releasedAmount > 0) reasonParts.push(`advance ₹${round2(released.releasedAmount)} returned to credit`);
+
+  st = {
+    ...st,
+    invoices: st.invoices.map(i =>
+      i.id === id
+        ? {
+            ...i,
+            status: 'cancelled',
+            paymentStatus: 'cancelled',
+            paidAmount: 0,
+            advanceAdjusted: 0,
+            appliedStock: [],
+            cancelledReason: reasonParts.length > 1 ? `${reasonParts[0]} (${reasonParts.slice(1).join('; ')})` : reasonParts[0],
+          }
+        : i
+    ),
+  };
+
+  return {
+    state: st,
+    invoicePayments: finalPayments,
+    customerAllocations: released.customerAllocations,
+    releasedAdvanceAmount: released.releasedAmount,
+    refundedDirectAmount: directPaid,
+  };
+}
+
+/**
+ * Deletes an invoice safely while releasing any allocated advances back to unallocated credit
+ * and keeping original advance cashFlow entries completely intact.
+ */
+export function deleteInvoiceWithAdvancesTx(
+  s: LedgerState,
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  id: string
+): {
+  state: LedgerState;
+  invoicePayments: InvoicePaymentRecord[];
+  customerAllocations: CustomerPaymentAllocation[];
+  releasedAdvanceAmount: number;
+} {
+  const released = releaseInvoiceAdvanceAllocationsTx(invoicePayments, customerAllocations, id, 'delete');
+  // Remove direct payment records tied to this invoice (original unlinked advances have invoiceId === undefined so they remain safe)
+  const directPayIds = new Set(
+    released.invoicePayments
+      .filter(p => p.invoiceId === id && !p.isAdvanceAllocation)
+      .map(p => p.cashFlowEntryId)
+      .filter(Boolean) as string[]
+  );
+  const nextPayments = released.invoicePayments.filter(p => p.invoiceId !== id);
+  let nextLedger = deleteInvoiceTx(s, id);
+  if (directPayIds.size > 0) {
+    nextLedger = {
+      ...nextLedger,
+      cashFlow: nextLedger.cashFlow.filter(c => !directPayIds.has(c.id)),
+    };
+  }
+  return {
+    state: nextLedger,
+    invoicePayments: nextPayments,
+    customerAllocations: released.customerAllocations,
+    releasedAdvanceAmount: released.releasedAmount,
+  };
+}
+
+const VALID_ACTIVE_JOB_STATUSES = new Set<JobStatus>([
+  'received',
+  'in_process',
+  'quotation_pending',
+  'waiting_parts',
+  'customer_approval',
+  'customer_discussion',
+  'work_completed',
+  'billed',
+  'payment_pending',
+  'pickup_ready',
+  'completed',
+  'hold',
+  'other',
+]);
+
+/**
+ * Determines the safe Job Card status after an invoice is created, cancelled, or deleted.
+ * - NEVER overwrites `delivered` (Call Closed & Delivered).
+ * - On invoice creation: moves active Job Card to `payment_pending`.
+ * - On invoice cancel/delete: if remaining active unpaid invoices exist keep `payment_pending`;
+ *   if no active invoices remain and status is `payment_pending`/`billed`, restore previous non-billing status (or `work_completed`).
+ */
+export function reconcileJobStatusAfterInvoiceChange(
+  job: JobCard,
+  allInvoices: Invoice[],
+  event: 'created' | 'cancelled' | 'deleted'
+): { nextStatus: JobStatus; changed: boolean; previousStatus: JobStatus } {
+  const previousStatus = job.status;
+  // Rule: Never overwrite Call Closed & Delivered
+  if (previousStatus === 'delivered') {
+    return { nextStatus: 'delivered', changed: false, previousStatus };
+  }
+
+  if (event === 'created') {
+    const nextStatus: JobStatus = 'payment_pending';
+    return { nextStatus, changed: previousStatus !== nextStatus, previousStatus };
+  }
+
+  // Cancel or delete: check remaining active invoices linked to this Job Card
+  const remainingActiveInvoices = allInvoices.filter(
+    inv =>
+      inv.type === 'invoice' &&
+      inv.status !== 'cancelled' &&
+      (inv.jobCardId === job.id || inv.jobCardId === job.jobId)
+  );
+
+  if (remainingActiveInvoices.length > 0) {
+    const hasUnpaid = remainingActiveInvoices.some(
+      inv => round2((Number(inv.grandTotal) || 0) - (Number(inv.paidAmount) || 0)) > 0.01
+    );
+    if (hasUnpaid && (previousStatus === 'payment_pending' || previousStatus === 'billed')) {
+      return { nextStatus: 'payment_pending', changed: previousStatus !== 'payment_pending', previousStatus };
+    }
+    return { nextStatus: previousStatus, changed: false, previousStatus };
+  }
+
+  // No active invoices remain on this job
+  if (previousStatus === 'payment_pending' || previousStatus === 'billed') {
+    const timeline = job.timeline || [];
+    let restored: JobStatus = 'work_completed';
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const ev = timeline[i];
+      const candidate = (ev.previousStatus || ev.stage) as JobStatus | undefined;
+      if (
+        candidate &&
+        VALID_ACTIVE_JOB_STATUSES.has(candidate) &&
+        candidate !== 'payment_pending' &&
+        candidate !== 'billed' &&
+        candidate !== 'delivered'
+      ) {
+        restored = candidate;
+        break;
+      }
+    }
+    return { nextStatus: restored, changed: (restored as JobStatus) !== previousStatus, previousStatus };
+  }
+
+  return { nextStatus: previousStatus, changed: false, previousStatus };
+}
+
 

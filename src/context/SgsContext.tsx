@@ -158,6 +158,8 @@ interface SgsContextType {
   // Job Card methods
   addJobCard: (job: Omit<JobCard, 'id' | 'jobId' | 'updatedAt'>) => JobCard;
   updateJobCardStatus: (id: string, status: JobStatus, notes?: string) => void;
+  closeJobCardCall: (id: string, options?: { notes?: string; performedBy?: string }) => JobCard | undefined;
+  reopenJobCard: (id: string, options: { targetStatus: JobStatus; notes?: string; performedBy?: string }) => JobCard | undefined;
   updateJobCard: (id: string, updates: Partial<JobCard>) => void;
   deleteJobCard: (id: string) => void;
   toggleCallCompleted: (id: string, completed?: boolean) => void;
@@ -193,7 +195,7 @@ interface SgsContextType {
   recordStockMovement: (itemId: string, type: 'in' | 'out', qty: number, reason: string, jobCardId?: string) => void;
   
   // Invoices & Billing
-  addInvoice: (invoice: Omit<Invoice, 'id'>) => Invoice;
+  addInvoice: (invoice: Omit<Invoice, 'id'>, options?: { advanceAllocations?: Acc.AdvanceAllocationRequest[] }) => Invoice;
   updateInvoice: (id: string, updates: Partial<Invoice>) => void;
   updateInvoicePayment: (
     id: string, 
@@ -202,6 +204,10 @@ interface SgsContextType {
     mode: PaymentMode,
     paymentReference?: string
   ) => void;
+  allocateExistingAdvanceToInvoice: (
+    invoiceId: string,
+    allocations: Acc.AdvanceAllocationRequest[]
+  ) => { success: boolean; totalAllocated: number; error?: string };
   cancelInvoice: (id: string, reason?: string) => void;
   duplicateInvoice: (id: string) => Invoice;
   deleteInvoice: (id: string) => void;
@@ -375,7 +381,6 @@ interface SgsContextType {
   bulkAssignJobs: (jobIds: string[], employeeId: string, employeeName: string, instructions?: string) => void;
   submitWorkCompletion: (jobId: string, completionNotes: NonNullable<JobCard['completionNotes']>) => void;
   closeJobCard: (jobId: string, closedBy: string, finalNotes?: string) => { success: boolean; error?: string };
-  reopenJobCard: (jobId: string, reason: string, reopenedBy: string) => void;
 
   // Module 3 Salary Advance Management
   salaryAdvances: SalaryAdvance[];
@@ -1682,10 +1687,22 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateJobCardStatus = (id: string, status: JobStatus, notes?: string) => {
     const existing = jobCardsRef.current.find(j => j.id === id);
     if (!existing) return;
-    const { jobCards: nextJobs, updatedJob } = applyJobCardEdit(jobCardsRef.current, id, {
+    const now = new Date().toISOString();
+    const actor = currentUserEmail || 'Admin';
+    const updates: Partial<JobCard> = {
       status,
       technicianNotes: notes !== undefined ? notes : existing.technicianNotes,
-    });
+    };
+    if (status === 'delivered' && existing.status !== 'delivered') {
+      updates.closureDetails = {
+        ...existing.closureDetails,
+        closedAt: now,
+        closedBy: actor,
+        previousStatus: existing.status,
+        finalNotes: notes?.trim() || existing.closureDetails?.finalNotes || existing.technicianNotes,
+      };
+    }
+    const { jobCards: nextJobs, updatedJob } = applyJobCardEdit(jobCardsRef.current, id, updates);
     commitJobCards(nextJobs);
 
     if (updatedJob) {
@@ -1695,6 +1712,98 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (status === 'work_completed' || status === 'completed' || status === 'delivered') {
       setWorkAllocations(prev => prev.filter(a => a.jobCardId !== id));
     }
+  };
+
+  const closeJobCardCall = (
+    id: string,
+    options?: { notes?: string; performedBy?: string }
+  ): JobCard | undefined => {
+    const existing = jobCardsRef.current.find(j => j.id === id);
+    if (!existing) return undefined;
+    const now = new Date().toISOString();
+    const actor = options?.performedBy || currentUserEmail || 'Admin';
+    const previousStatus = existing.status;
+    const noteText = options?.notes?.trim() || '';
+
+    const { jobCards: nextJobs, updatedJob } = applyJobCardEdit(
+      jobCardsRef.current,
+      id,
+      {
+        status: 'delivered',
+        technicianNotes: noteText ? noteText : existing.technicianNotes,
+        closureDetails: {
+          ...existing.closureDetails,
+          closedAt: now,
+          closedBy: actor,
+          previousStatus: previousStatus !== 'delivered' ? previousStatus : existing.closureDetails?.previousStatus,
+          finalNotes: noteText || existing.closureDetails?.finalNotes || existing.technicianNotes,
+        },
+      },
+      {
+        stage: 'delivered',
+        stageLabel: 'Call Closed & Delivered',
+        notes: noteText || 'Call closed and moved to Call Closed & Delivered archive.',
+        timestamp: now,
+        performedBy: actor,
+        activityType: 'status_change',
+        previousStatus,
+        newStatus: 'delivered',
+        userId: currentUserEmail || undefined,
+      }
+    );
+
+    if (!updatedJob) return undefined;
+    commitJobCards(nextJobs);
+    saveJobCardToFirestore(updatedJob).catch(err => console.warn('Could not save closed job card to Firestore:', err));
+    setWorkAllocations(prev => prev.filter(a => a.jobCardId !== id));
+    return updatedJob;
+  };
+
+  const reopenJobCard = (
+    id: string,
+    options: { targetStatus: JobStatus; notes?: string; performedBy?: string }
+  ): JobCard | undefined => {
+    const existing = jobCardsRef.current.find(j => j.id === id);
+    if (!existing) return undefined;
+    const now = new Date().toISOString();
+    const actor = options.performedBy || currentUserEmail || 'Admin';
+    const previousStatus = existing.status;
+    const targetStatus: JobStatus = options.targetStatus === 'delivered' ? 'in_process' : options.targetStatus;
+    const noteText = options.notes?.trim() || '';
+
+    const { jobCards: nextJobs, updatedJob } = applyJobCardEdit(
+      jobCardsRef.current,
+      id,
+      {
+        status: targetStatus,
+        technicianNotes: noteText ? noteText : existing.technicianNotes,
+        closureDetails: {
+          ...existing.closureDetails,
+          reopenedAt: now,
+          reopenedBy: actor,
+          reopenedReason: noteText || 'Reopened from Call Closed & Delivered archive',
+          reopenedStatus: targetStatus,
+        },
+      },
+      {
+        stage: targetStatus,
+        stageLabel: 'Job Card Reopened',
+        notes: noteText
+          ? `Reopened from Call Closed & Delivered to ${targetStatus.replace(/_/g, ' ')}: ${noteText}`
+          : `Reopened from Call Closed & Delivered to ${targetStatus.replace(/_/g, ' ')}.`,
+        timestamp: now,
+        performedBy: actor,
+        activityType: 'status_change',
+        previousStatus,
+        newStatus: targetStatus,
+        userId: currentUserEmail || undefined,
+      }
+    );
+
+    if (!updatedJob) return undefined;
+    commitJobCards(nextJobs);
+    saveJobCardToFirestore(updatedJob).catch(err => console.warn('Could not save reopened job card to Firestore:', err));
+    return updatedJob;
   };
 
   const updateJobCard = (id: string, updates: Partial<JobCard>) => {
@@ -1959,13 +2068,154 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     commitLedger(Acc.recordStockMovementTx(prev, itemId, type, qty, reason, jobCardId), prev);
   };
 
+  // Internal helper to safely reconcile a linked Job Card when an invoice is created/cancelled/deleted
+  const syncLinkedJobStatusForInvoice = (
+    jobCardRefId: string | undefined,
+    allNextInvoices: Invoice[],
+    event: 'created' | 'cancelled' | 'deleted',
+    meta: { invoiceId?: string; invoiceNumber: string; grandTotal: number; advanceAdjusted?: number; reason?: string }
+  ) => {
+    if (!jobCardRefId) return;
+    const linkedJob = jobCardsRef.current.find(j => j.id === jobCardRefId || j.jobId === jobCardRefId);
+    if (!linkedJob) return;
+
+    const reconciled = Acc.reconcileJobStatusAfterInvoiceChange(linkedJob, allNextInvoices, event);
+    const now = new Date().toISOString();
+    const actor = currentUserEmail || 'Admin';
+
+    const updates: Partial<JobCard> = {};
+    if (event === 'created' && meta.invoiceId) {
+      updates.invoiceId = meta.invoiceId;
+    } else if ((event === 'cancelled' || event === 'deleted') && linkedJob.invoiceId === meta.invoiceId) {
+      const nextActive = allNextInvoices.find(
+        i => i.type === 'invoice' && i.status !== 'cancelled' && (i.jobCardId === linkedJob.id || i.jobCardId === linkedJob.jobId)
+      );
+      updates.invoiceId = nextActive?.id;
+    }
+    if (reconciled.changed) {
+      updates.status = reconciled.nextStatus;
+    }
+
+    let stageLabel = '';
+    let notes = '';
+    if (event === 'created') {
+      stageLabel = reconciled.changed
+        ? `Invoice #${meta.invoiceNumber} Created — Payment Pending`
+        : `Invoice #${meta.invoiceNumber} Created`;
+      const advPart = (meta.advanceAdjusted || 0) > 0
+        ? ` (Advance ₹${Acc.round2(meta.advanceAdjusted || 0).toLocaleString('en-IN')} auto-adjusted)`
+        : '';
+      notes = `Invoice #${meta.invoiceNumber} saved for ₹${Acc.round2(meta.grandTotal).toLocaleString('en-IN')}${advPart}.${
+        reconciled.nextStatus === 'delivered' ? ' Job remained Call Closed & Delivered.' : ''
+      }`;
+    } else if (event === 'cancelled') {
+      stageLabel = `Invoice #${meta.invoiceNumber} Cancelled`;
+      notes = `Invoice #${meta.invoiceNumber} cancelled${meta.reason ? ` (${meta.reason})` : ''}.${
+        reconciled.changed ? ` Status updated to ${reconciled.nextStatus.replace(/_/g, ' ')}.` : ''
+      }`;
+    } else {
+      stageLabel = `Invoice #${meta.invoiceNumber} Deleted`;
+      notes = `Invoice #${meta.invoiceNumber} removed.${
+        reconciled.changed ? ` Status updated to ${reconciled.nextStatus.replace(/_/g, ' ')}.` : ''
+      }`;
+    }
+
+    const { jobCards: nextJobs, updatedJob } = applyJobCardEdit(jobCardsRef.current, linkedJob.id, updates, {
+      stage: reconciled.nextStatus,
+      stageLabel,
+      notes,
+      timestamp: now,
+      performedBy: actor,
+      activityType: reconciled.changed ? 'status_change' : 'billing',
+      previousStatus: reconciled.previousStatus,
+      newStatus: reconciled.nextStatus,
+      userId: currentUserEmail || undefined,
+    });
+
+    if (updatedJob) {
+      commitJobCards(nextJobs);
+      saveJobCardToFirestore(updatedJob).catch(err => console.warn('Could not sync linked job card to Firestore:', err));
+    }
+  };
+
   // Invoices & Billing
-  const addInvoice = (invoiceData: Omit<Invoice, 'id'>): Invoice => {
+  const addInvoice = (
+    invoiceData: Omit<Invoice, 'id'>,
+    options?: { advanceAllocations?: Acc.AdvanceAllocationRequest[] }
+  ): Invoice => {
     const prev = getLedger();
-    const { state, invoice } = Acc.addInvoiceTx(prev, invoiceData);
-    commitLedger(state, prev);
-    saveInvoiceToFirestore(invoice).catch(err => console.warn('Could not save invoice to Firestore:', err));
-    return invoice;
+    const hasAdvAllocs = Boolean(
+      invoiceData.type === 'invoice' && options?.advanceAllocations && options.advanceAllocations.length > 0
+    );
+    const { state: baseState, invoice: baseInvoice } = Acc.addInvoiceTx(prev, invoiceData, {
+      skipInitialCashFlow: hasAdvAllocs,
+    });
+
+    let finalState = baseState;
+    let finalInvoice = baseInvoice;
+    let totalAllocated = 0;
+
+    if (hasAdvAllocs && options?.advanceAllocations) {
+      const allocRes = Acc.allocateAdvancesToInvoiceTx(
+        baseState,
+        invoicePayments,
+        customerPaymentAllocations,
+        {
+          invoiceId: baseInvoice.id,
+          allocations: options.advanceAllocations,
+          createdBy: currentUserEmail || 'CRM User',
+        }
+      );
+      if (allocRes.totalAllocated > 0) {
+        finalState = allocRes.state;
+        finalInvoice = finalState.invoices.find(i => i.id === baseInvoice.id) || baseInvoice;
+        totalAllocated = allocRes.totalAllocated;
+        setInvoicePayments(allocRes.invoicePayments);
+        setCustomerPaymentAllocations(allocRes.customerAllocations);
+      }
+    }
+
+    commitLedger(finalState, prev);
+    saveInvoiceToFirestore(finalInvoice).catch(err => console.warn('Could not save invoice to Firestore:', err));
+
+    // Automatically update linked Job Card status to Payment Pending ONLY after invoice is saved (never overwrite delivered)
+    if (finalInvoice.type === 'invoice' && finalInvoice.jobCardId) {
+      syncLinkedJobStatusForInvoice(finalInvoice.jobCardId, finalState.invoices, 'created', {
+        invoiceId: finalInvoice.id,
+        invoiceNumber: finalInvoice.invoiceNumber,
+        grandTotal: finalInvoice.grandTotal,
+        advanceAdjusted: totalAllocated || finalInvoice.advanceAdjusted || 0,
+      });
+    }
+
+    return finalInvoice;
+  };
+
+  const allocateExistingAdvanceToInvoice = (
+    invoiceId: string,
+    allocations: Acc.AdvanceAllocationRequest[]
+  ): { success: boolean; totalAllocated: number; error?: string } => {
+    try {
+      const prev = getLedger();
+      const res = Acc.allocateAdvancesToInvoiceTx(prev, invoicePayments, customerPaymentAllocations, {
+        invoiceId,
+        allocations,
+        createdBy: currentUserEmail || 'CRM User',
+      });
+      if (res.totalAllocated <= 0) {
+        return { success: false, totalAllocated: 0, error: 'No available advance amount could be applied to this invoice.' };
+      }
+      commitLedger(res.state, prev);
+      setInvoicePayments(res.invoicePayments);
+      setCustomerPaymentAllocations(res.customerAllocations);
+      const updated = res.state.invoices.find(i => i.id === invoiceId);
+      if (updated) {
+        saveInvoiceToFirestore(updated).catch(err => console.warn('Could not update invoice after advance allocation:', err));
+      }
+      return { success: true, totalAllocated: res.totalAllocated };
+    } catch (err: any) {
+      return { success: false, totalAllocated: 0, error: err?.message || 'Failed to apply advance' };
+    }
   };
 
   const updateInvoice = (id: string, updates: Partial<Invoice>) => {
@@ -1996,13 +2246,24 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const cancelInvoice = (id: string, reason = 'Cancelled by Admin') => {
-    // puts stock back and records a refund for money already received
+    // Puts stock back, releases allocated advances back to unallocated credit (no duplicate refund), and refunds only direct payments
     const prev = getLedger();
-    const nextState = Acc.cancelInvoiceTx(prev, id, reason);
-    commitLedger(nextState, prev);
-    const updated = nextState.invoices.find(i => i.id === id);
+    const target = prev.invoices.find(i => i.id === id);
+    const res = Acc.cancelInvoiceWithAdvancesTx(prev, invoicePayments, customerPaymentAllocations, id, reason);
+    commitLedger(res.state, prev);
+    setInvoicePayments(res.invoicePayments);
+    setCustomerPaymentAllocations(res.customerAllocations);
+    const updated = res.state.invoices.find(i => i.id === id);
     if (updated) {
       saveInvoiceToFirestore(updated).catch(err => console.warn('Could not update cancelled invoice in Firestore:', err));
+    }
+    if (target && target.type === 'invoice' && target.jobCardId) {
+      syncLinkedJobStatusForInvoice(target.jobCardId, res.state.invoices, 'cancelled', {
+        invoiceId: target.id,
+        invoiceNumber: target.invoiceNumber,
+        grandTotal: target.grandTotal,
+        reason,
+      });
     }
   };
 
@@ -2024,6 +2285,7 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: Acc.todayLocal(),
       paymentStatus: 'unpaid',
       paidAmount: 0,
+      advanceAdjusted: 0,
       paymentReference: '',
       status: 'active',
       cancelledReason: undefined,
@@ -2040,8 +2302,19 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteInvoice = (id: string) => {
     const prev = getLedger();
-    commitLedger(Acc.deleteInvoiceTx(prev, id), prev);
+    const target = prev.invoices.find(i => i.id === id);
+    const res = Acc.deleteInvoiceWithAdvancesTx(prev, invoicePayments, customerPaymentAllocations, id);
+    commitLedger(res.state, prev);
+    setInvoicePayments(res.invoicePayments);
+    setCustomerPaymentAllocations(res.customerAllocations);
     deleteInvoiceFromFirestore(id).catch(err => console.warn('Could not delete invoice from Firestore:', err));
+    if (target && target.type === 'invoice' && target.jobCardId) {
+      syncLinkedJobStatusForInvoice(target.jobCardId, res.state.invoices, 'deleted', {
+        invoiceId: target.id,
+        invoiceNumber: target.invoiceNumber,
+        grandTotal: target.grandTotal,
+      });
+    }
   };
 
   // Admin Settings (persists immediately to localStorage + Firestore with per-asset brand docs)
@@ -2152,9 +2425,12 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const reverseInvoicePayment = (paymentRecordId: string, reason = 'Payment reversed by Admin') => {
     const prev = getLedger();
-    const res = Acc.reverseInvoicePaymentTx(prev, invoicePayments, paymentRecordId, reason);
+    const res = Acc.reverseInvoicePaymentTx(prev, invoicePayments, paymentRecordId, reason, customerPaymentAllocations);
     commitLedger(res.state, prev);
     setInvoicePayments(res.invoicePayments);
+    if (res.customerAllocations) {
+      setCustomerPaymentAllocations(res.customerAllocations);
+    }
     const affected = invoicePayments.find(p => p.id === paymentRecordId);
     if (affected?.invoiceId) {
       const updatedInv = res.state.invoices.find(i => i.id === affected.invoiceId);
@@ -2591,7 +2867,7 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, transaction: res.transaction, duplicate: res.duplicate };
   };
 
-  // Convert Quotation directly to Official Tax Invoice (never auto-changes job.status)
+  // Convert Quotation directly to Official Tax Invoice (auto-sets linked Job Card to Payment Pending unless already Delivered)
   const convertQuotationToInvoice = (quotationId: string): Invoice => {
     const quot = invoices.find(i => i.id === quotationId);
     if (!quot) throw new Error('Quotation not found');
@@ -2602,20 +2878,50 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const note = quot.notes || (isPandiyan ? 'Converted from Quotation' : 'Converted from Quotation - Spares carry 1-year warranty.');
 
     const prev = getLedger();
-    const { state, invoice: converted } = Acc.convertQuotationTx(prev, quotationId, invNum, Acc.todayLocal(), note);
-    commitLedger(state, prev);
+    const { state: baseState, invoice: baseConverted } = Acc.convertQuotationTx(prev, quotationId, invNum, Acc.todayLocal(), note);
+
+    let finalState = baseState;
+    let finalConverted = baseConverted;
+    let totalAllocated = 0;
+
+    // Auto-apply any eligible unallocated advances directly linked to this Job Card (zero duplicate cashFlow)
+    if (quot.jobCardId) {
+      const linkedJob = jobCardsRef.current.find(j => j.id === quot.jobCardId || j.jobId === quot.jobCardId);
+      const avail = Acc.getAvailableAdvancesForJobOrCustomer(invoicePayments, customerPaymentAllocations, {
+        jobCardId: linkedJob?.id || quot.jobCardId,
+        jobNumber: linkedJob?.jobId,
+        customerId: quot.customerId,
+        customerPhone: quot.customerPhone,
+      }).filter(a => a.matchesJobCard);
+
+      if (avail.length > 0) {
+        const allocRes = Acc.allocateAdvancesToInvoiceTx(baseState, invoicePayments, customerPaymentAllocations, {
+          invoiceId: baseConverted.id,
+          allocations: avail.map(a => ({ sourceType: a.sourceType, sourceId: a.sourceId, amount: a.availableAmount })),
+          createdBy: currentUserEmail || 'CRM User',
+        });
+        if (allocRes.totalAllocated > 0) {
+          finalState = allocRes.state;
+          finalConverted = finalState.invoices.find(i => i.id === baseConverted.id) || baseConverted;
+          totalAllocated = allocRes.totalAllocated;
+          setInvoicePayments(allocRes.invoicePayments);
+          setCustomerPaymentAllocations(allocRes.customerAllocations);
+        }
+      }
+    }
+
+    commitLedger(finalState, prev);
+    saveInvoiceToFirestore(finalConverted).catch(err => console.warn('Could not save converted invoice to Firestore:', err));
 
     if (quot.jobCardId) {
-      updateJobCard(quot.jobCardId, { invoiceId: converted.id });
-      addJobTimelineEvent(quot.jobCardId, {
-        stage: 'billed',
-        stageLabel: `Quotation Converted to Invoice #${converted.invoiceNumber}`,
-        notes: `Converted to Tax Invoice #${converted.invoiceNumber} for amount ₹${converted.grandTotal.toLocaleString('en-IN')}`,
-        timestamp: new Date().toISOString(),
-        performedBy: 'Admin',
+      syncLinkedJobStatusForInvoice(quot.jobCardId, finalState.invoices, 'created', {
+        invoiceId: finalConverted.id,
+        invoiceNumber: finalConverted.invoiceNumber,
+        grandTotal: finalConverted.grandTotal,
+        advanceAdjusted: totalAllocated || finalConverted.advanceAdjusted || 0,
       });
     }
-    return converted;
+    return finalConverted;
   };
 
   // Employee Management Handlers
@@ -3102,72 +3408,14 @@ Please update your diagnostic notes and call status upon inspection.
     commitJobCards(nextJobs);
   };
 
-  // Module 2: Job Closure with Verification
+  // Module 2: Job Closure with Verification (delegates to closeJobCardCall for Firestore sync + full audit trail)
   const closeJobCard = (jobId: string, closedBy: string, finalNotes?: string) => {
-    const job = jobCardsRef.current.find(j => j.id === jobId);
-    if (!job) return { success: false, error: 'Job card not found' };
-
-    const nextJobs = jobCardsRef.current.map(j => {
-      if (j.id === jobId) {
-        const updated: JobCard = {
-          ...j,
-          status: 'delivered',
-          closureDetails: {
-            closedAt: new Date().toISOString(),
-            closedBy,
-            finalNotes: finalNotes || 'Job verified and closed administratively.',
-            verifiedBy: closedBy,
-            verifiedAt: new Date().toISOString(),
-          },
-          updatedAt: Acc.todayLocal(),
-        };
-        const timelineEvent = {
-          id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          stage: 'call_close' as const,
-          stageLabel: 'Job Verified & Closed',
-          notes: `Closed by: ${closedBy}. Verification remarks: ${finalNotes || 'Service completed, client confirmed.'}`,
-          performedBy: closedBy,
-          timestamp: new Date().toISOString(),
-        };
-        updated.timeline = [...(j.timeline || []), timelineEvent];
-        return updated;
-      }
-      return j;
+    const updated = closeJobCardCall(jobId, {
+      notes: finalNotes || 'Job verified and closed administratively.',
+      performedBy: closedBy || currentUserEmail || 'Admin',
     });
-    commitJobCards(nextJobs);
-
+    if (!updated) return { success: false, error: 'Job card not found' };
     return { success: true };
-  };
-
-  // Module 2: Reopen Closed Job
-  const reopenJobCard = (jobId: string, reason: string, reopenedBy: string) => {
-    const nextJobs = jobCardsRef.current.map(job => {
-      if (job.id === jobId) {
-        const updated: JobCard = {
-          ...job,
-          status: 'in_process',
-          closureDetails: {
-            ...job.closureDetails,
-            reopenedAt: new Date().toISOString(),
-            reopenedReason: reason,
-            reopenedBy,
-          },
-          updatedAt: Acc.todayLocal(),
-        };
-        const timelineEvent = {
-          id: `evt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          stage: 'in_process' as const,
-          stageLabel: 'Job Reopened for Warranty / Repeat Complaint',
-          notes: `Reopened by: ${reopenedBy}. Reason: ${reason}`,
-          performedBy: reopenedBy,
-          timestamp: new Date().toISOString(),
-        };
-        updated.timeline = [...(job.timeline || []), timelineEvent];
-        return updated;
-      }
-      return job;
-    });
-    commitJobCards(nextJobs);
   };
 
   // Module 3: Salary Advances
@@ -3850,6 +4098,8 @@ Please update your diagnostic notes and call status upon inspection.
         downloadVCard,
         addJobCard,
         updateJobCardStatus,
+        closeJobCardCall,
+        reopenJobCard,
         updateJobCard,
         deleteJobCard,
         toggleCallCompleted,
@@ -3865,6 +4115,7 @@ Please update your diagnostic notes and call status upon inspection.
         linkInventoryToVendorBill,
         recordStockMovement,
         addInvoice,
+        allocateExistingAdvanceToInvoice,
         updateInvoice,
         updateInvoicePayment,
         cancelInvoice,
@@ -3933,7 +4184,6 @@ Please update your diagnostic notes and call status upon inspection.
         bulkAssignJobs,
         submitWorkCompletion,
         closeJobCard,
-        reopenJobCard,
         addSalaryAdvance,
         recordAdvanceRepayment,
         updateAdminSettings,
