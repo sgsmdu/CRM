@@ -97,7 +97,8 @@ service cloud.firestore {
         'quotation_categories', 'quotation_subcategories', 'quotation_products',
         'work_allocations', 'attendance',
         'cashflow', 'money_flow_categories',
-        'invoice_payments', 'customer_payment_allocations'
+        'invoice_payments', 'customer_payment_allocations',
+        'money_contacts', 'money_lent', 'money_lent_repayments'
       ];
     }
 

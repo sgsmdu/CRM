@@ -31,7 +31,8 @@ import {
   Sparkles,
   CreditCard,
   Award,
-  Eye
+  Eye,
+  SlidersHorizontal
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import {
@@ -42,10 +43,11 @@ import {
   PaymentAccountType,
   JobCard,
   SalaryPayment,
+  SalaryAdjustmentItem,
 } from '../types';
 import { PaymentAccountSelector } from './PaymentAccountSelector';
 import { mapChoiceToPaymentMode, paymentModeToChoice, validatePaymentAccountSelection } from '../utils/moneyFlow';
-import { getMonthlyStaffSalarySummary } from '../utils/advancedFinance';
+import { getMonthlyStaffSalarySummary, calculateEmployeeMonthlySalary } from '../utils/advancedFinance';
 
 export const EmployeeManager: React.FC = () => {
   const { 
@@ -60,6 +62,7 @@ export const EmployeeManager: React.FC = () => {
     salaryAdvances,
     recordSalaryPayment,
     recordSalaryInstallment,
+    updateSalaryAdjustments,
     bankAccounts,
     jobCards,
     workAllocations,
@@ -93,13 +96,8 @@ export const EmployeeManager: React.FC = () => {
     notes?: string;
   } | null>(null);
 
-  // Multi-Payment Installment Modal State (Module 3 - Requirement 4)
-  const [payingInstallment, setPayingInstallment] = useState<{
-    emp: Employee;
-    totalPayable: number;
-    totalPaid: number;
-    balanceDue: number;
-  } | null>(null);
+  // Multi-Payment Installment Modal State (live computed from attendance + payments)
+  const [payingInstallmentEmpId, setPayingInstallmentEmpId] = useState<string | null>(null);
   const [installmentAmount, setInstallmentAmount] = useState<number>(0);
   const [installmentDate, setInstallmentDate] = useState<string>(() => todayLocal());
   const [installmentMode, setInstallmentMode] = useState<PaymentMode>('upi');
@@ -112,16 +110,17 @@ export const EmployeeManager: React.FC = () => {
   const [installmentRef, setInstallmentRef] = useState<string>('');
   const [installmentNotes, setInstallmentNotes] = useState<string>('');
 
-  // Detailed Wage Slip Modal
-  const [viewingWageSlip, setViewingWageSlip] = useState<{
-    emp: Employee;
-    sal?: SalaryPayment;
-    gross: number;
-    summary: { presentCount: number; halfDayCount: number; absentCount: number; leaveCount: number; effectiveDays: number };
-    totalPayable: number;
-    totalPaid: number;
-    balanceDue: number;
-  } | null>(null);
+  // Detailed Wage Slip Modal (live computed by employeeId + salaryMonth)
+  const [viewingWageSlipEmpId, setViewingWageSlipEmpId] = useState<string | null>(null);
+
+  // Approved Additional Earnings & Deductions Modal State
+  const [adjustingEmpId, setAdjustingEmpId] = useState<string | null>(null);
+  const [draftAdditionalEarnings, setDraftAdditionalEarnings] = useState<SalaryAdjustmentItem[]>([]);
+  const [draftDeductions, setDraftDeductions] = useState<SalaryAdjustmentItem[]>([]);
+  const [newAddReason, setNewAddReason] = useState<string>('');
+  const [newAddAmount, setNewAddAmount] = useState<string>('');
+  const [newDedReason, setNewDedReason] = useState<string>('');
+  const [newDedAmount, setNewDedAmount] = useState<string>('');
 
   // General toast notification
   const [empToast, setEmpToast] = useState<string | null>(null);
@@ -397,10 +396,92 @@ export const EmployeeManager: React.FC = () => {
     setEditingDayRecord(null);
   };
 
+  // Live calculations for currently open Multi-Paid, Wage Slip, and Adjustments modals
+  const payingInstallmentEmp = useMemo(
+    () => (payingInstallmentEmpId ? employees.find(e => e.id === payingInstallmentEmpId) || null : null),
+    [payingInstallmentEmpId, employees]
+  );
+  const payingInstallmentCalc = useMemo(
+    () =>
+      payingInstallmentEmp
+        ? calculateEmployeeMonthlySalary(
+            payingInstallmentEmp,
+            attendanceRecords,
+            salaryPayments,
+            salaryAdvances,
+            salaryMonth
+          )
+        : null,
+    [payingInstallmentEmp, attendanceRecords, salaryPayments, salaryAdvances, salaryMonth]
+  );
+
+  const viewingWageSlipEmp = useMemo(
+    () => (viewingWageSlipEmpId ? employees.find(e => e.id === viewingWageSlipEmpId) || null : null),
+    [viewingWageSlipEmpId, employees]
+  );
+  const viewingWageSlipCalc = useMemo(
+    () =>
+      viewingWageSlipEmp
+        ? calculateEmployeeMonthlySalary(
+            viewingWageSlipEmp,
+            attendanceRecords,
+            salaryPayments,
+            salaryAdvances,
+            salaryMonth
+          )
+        : null,
+    [viewingWageSlipEmp, attendanceRecords, salaryPayments, salaryAdvances, salaryMonth]
+  );
+
+  const adjustingEmp = useMemo(
+    () => (adjustingEmpId ? employees.find(e => e.id === adjustingEmpId) || null : null),
+    [adjustingEmpId, employees]
+  );
+  const adjustingCalc = useMemo(
+    () =>
+      adjustingEmp
+        ? calculateEmployeeMonthlySalary(
+            adjustingEmp,
+            attendanceRecords,
+            salaryPayments,
+            salaryAdvances,
+            salaryMonth
+          )
+        : null,
+    [adjustingEmp, attendanceRecords, salaryPayments, salaryAdvances, salaryMonth]
+  );
+
+  const handleOpenAdjustmentsModal = (emp: Employee) => {
+    const calc = calculateEmployeeMonthlySalary(
+      emp,
+      attendanceRecords,
+      salaryPayments,
+      salaryAdvances,
+      salaryMonth
+    );
+    setAdjustingEmpId(emp.id);
+    setDraftAdditionalEarnings(calc.additionalEarningItems.map(a => ({ ...a })));
+    setDraftDeductions(calc.deductionItems.map(d => ({ ...d })));
+    setNewAddReason('');
+    setNewAddAmount('');
+    setNewDedReason('');
+    setNewDedAmount('');
+  };
+
+  const handleSaveAdjustments = () => {
+    if (!adjustingEmp) return;
+    updateSalaryAdjustments(adjustingEmp.id, salaryMonth, {
+      additionalEarnings: draftAdditionalEarnings,
+      deductions: draftDeductions,
+    });
+    showEmpToast(`Saved salary adjustments for ${adjustingEmp.name} (${salaryMonth})`);
+    setAdjustingEmpId(null);
+  };
+
   // Handle Multi-Payment Installment submission
   const handleConfirmInstallmentPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payingInstallment || installmentAmount <= 0) return;
+    if (!payingInstallmentEmp || !payingInstallmentCalc || installmentAmount <= 0) return;
     setInstModalError(null);
 
     const check = validatePaymentAccountSelection({
@@ -418,7 +499,7 @@ export const EmployeeManager: React.FC = () => {
     const resolvedMode = mapChoiceToPaymentMode(instModeChoice, installmentMode);
 
     recordSalaryInstallment(
-      payingInstallment.emp.id,
+      payingInstallmentEmp.id,
       salaryMonth,
       {
         amount: Number(installmentAmount),
@@ -431,11 +512,11 @@ export const EmployeeManager: React.FC = () => {
         notes: installmentNotes.trim() || `Multi-paid installment for ${salaryMonth}`,
         paidBy: 'Admin'
       },
-      payingInstallment.totalPayable
+      payingInstallmentCalc.netPayable
     );
 
-    showEmpToast(`Payment of ₹${Number(installmentAmount).toLocaleString('en-IN')} recorded for ${payingInstallment.emp.name}`);
-    setPayingInstallment(null);
+    showEmpToast(`Payment of ₹${Number(installmentAmount).toLocaleString('en-IN')} recorded for ${payingInstallmentEmp.name}`);
+    setPayingInstallmentEmpId(null);
     setInstallmentAmount(0);
     setInstallmentRef('');
     setInstallmentNotes('');
@@ -902,13 +983,13 @@ export const EmployeeManager: React.FC = () => {
           </div>
 
           {/* Monthly Staff Salary KPI Summary */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
               <span className="text-[10px] font-bold uppercase text-slate-400">Active Staff</span>
               <div className="mt-1 text-xl font-bold font-mono">{monthlySalarySummary.totalStaff}</div>
             </div>
             <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-              <span className="text-[10px] font-bold uppercase text-blue-500">Monthly Commitment</span>
+              <span className="text-[10px] font-bold uppercase text-blue-500">Monthly Net Payable</span>
               <div className="mt-1 text-xl font-bold font-mono text-blue-600 dark:text-blue-400">
                 ₹{monthlySalarySummary.totalMonthlySalaryCommitment.toLocaleString('en-IN')}
               </div>
@@ -920,9 +1001,19 @@ export const EmployeeManager: React.FC = () => {
               </div>
             </div>
             <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-              <span className="text-[10px] font-bold uppercase text-amber-500">Pending Salary</span>
+              <span className="text-[10px] font-bold uppercase text-amber-500">Balance Due</span>
               <div className="mt-1 text-xl font-bold font-mono text-amber-600">
                 ₹{monthlySalarySummary.pendingThisMonth.toLocaleString('en-IN')}
+              </div>
+            </div>
+            <div className={`p-3.5 rounded-xl border ${
+              monthlySalarySummary.totalExcessPaid > 0
+                ? (isDark ? 'bg-indigo-950/40 border-indigo-800' : 'bg-indigo-50 border-indigo-200')
+                : (isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200')
+            }`}>
+              <span className="text-[10px] font-bold uppercase text-indigo-500">Excess Paid / Adv</span>
+              <div className="mt-1 text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                ₹{monthlySalarySummary.totalExcessPaid.toLocaleString('en-IN')}
               </div>
             </div>
             <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
@@ -938,38 +1029,33 @@ export const EmployeeManager: React.FC = () => {
             isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
           }`}>
             <div className="overflow-x-auto scrollbar-thin">
-              <table className="w-full text-left text-xs min-w-[640px]">
+              <table className="w-full text-left text-xs min-w-[920px]">
               <thead className={`border-b text-[11px] font-semibold uppercase ${
                 isDark ? 'bg-slate-950 text-slate-400 border-slate-800' : 'bg-slate-50 text-slate-600 border-slate-200'
               }`}>
                 <tr>
                   <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4">Daily Rate</th>
-                  <th className="py-3 px-4">Days Worked</th>
-                  <th className="py-3 px-4 text-right">Gross Payable</th>
-                  <th className="py-3 px-4 text-right">Paid So Far</th>
-                  <th className="py-3 px-4 text-right">Balance Due</th>
-                  <th className="py-3 px-4 text-center">Status</th>
+                  <th className="py-3 px-3">Wage Rate</th>
+                  <th className="py-3 px-3">Days Worked</th>
+                  <th className="py-3 px-3 text-right">Gross Earnings</th>
+                  <th className="py-3 px-3 text-right">Add. / Deduct.</th>
+                  <th className="py-3 px-3 text-right">Net Payable</th>
+                  <th className="py-3 px-3 text-right">Paid So Far</th>
+                  <th className="py-3 px-3 text-right">Balance Due</th>
+                  <th className="py-3 px-3 text-right">Excess / Adv</th>
+                  <th className="py-3 px-3 text-center">Status</th>
                   <th className="py-3 px-4 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody className={`divide-y font-sans ${isDark ? 'divide-slate-800 text-slate-200' : 'divide-slate-100 text-slate-800'}`}>
                 {employees.map(emp => {
-                  const summary = getMonthlyAttendanceSummary(emp.id, salaryMonth);
-                  const existingSal = salaryPayments.find(s => s.employeeId === emp.id && s.month === salaryMonth);
-                  const calculatedGross = Math.round(emp.dailySalary * summary.effectiveDays);
-                  const totalPayable = existingSal 
-                    ? (existingSal.calculatedSalary + (existingSal.bonus || 0) - (existingSal.advanceDeduction || 0))
-                    : calculatedGross;
-                  
-                  const installmentPayments = existingSal?.payments || [];
-                  const totalPaid = installmentPayments.length > 0 
-                    ? installmentPayments.reduce((sum, p) => sum + p.amount, 0)
-                    : (existingSal?.status === 'paid' ? existingSal.netPaid : 0);
-
-                  const balanceDue = Math.max(0, totalPayable - totalPaid);
-                  const isFullyPaid = totalPaid >= totalPayable && totalPayable > 0;
-                  const isPartiallyPaid = totalPaid > 0 && balanceDue > 0;
+                  const calc = calculateEmployeeMonthlySalary(
+                    emp,
+                    attendanceRecords,
+                    salaryPayments,
+                    salaryAdvances,
+                    salaryMonth
+                  );
 
                   return (
                     <tr key={emp.id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
@@ -977,35 +1063,82 @@ export const EmployeeManager: React.FC = () => {
                         <span className={isDark ? 'text-white' : 'text-slate-900'}>{emp.name}</span>
                         <span className="block text-[11px] font-normal text-slate-400">{emp.role}</span>
                       </td>
-                      <td className="py-3.5 px-4 font-mono font-semibold">₹{emp.dailySalary} / day</td>
-                      <td className="py-3.5 px-4 font-mono text-purple-600 font-bold">
-                        {summary.effectiveDays} Days ({summary.presentCount} Full, {summary.halfDayCount} Half)
+                      <td className="py-3.5 px-3 font-mono font-semibold whitespace-nowrap">
+                        {calc.salaryType === 'monthly'
+                          ? `₹${(emp.monthlySalary || calc.dailyWage * 26).toLocaleString('en-IN')}/mo`
+                          : `₹${calc.dailyWage.toLocaleString('en-IN')}/day`}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-semibold">₹{totalPayable.toLocaleString('en-IN')}</td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-600">
-                        ₹{totalPaid.toLocaleString('en-IN')}
-                        {installmentPayments.length > 0 && (
+                      <td className="py-3.5 px-3 font-mono text-purple-600 dark:text-purple-400 font-bold whitespace-nowrap">
+                        {calc.effectiveDays} Days
+                        <span className="block text-[10px] font-normal text-slate-400">
+                          {calc.fullDays} Full, {calc.halfDays} Half
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono font-semibold whitespace-nowrap">
+                        ₹{calc.grossEarnings.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono text-[11px] whitespace-nowrap">
+                        {calc.totalAdditionalEarnings === 0 && calc.totalDeductions === 0 ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <div className="space-y-0.5">
+                            {calc.totalAdditionalEarnings > 0 && (
+                              <span className="block text-emerald-600 font-semibold">
+                                +₹{calc.totalAdditionalEarnings.toLocaleString('en-IN')}
+                              </span>
+                            )}
+                            {calc.totalDeductions > 0 && (
+                              <span className="block text-rose-500 font-semibold">
+                                -₹{calc.totalDeductions.toLocaleString('en-IN')}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                        ₹{calc.netPayable.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-3.5 px-3 text-right font-mono font-bold text-emerald-600 whitespace-nowrap">
+                        ₹{calc.totalPaid.toLocaleString('en-IN')}
+                        {calc.paymentLedger.length > 0 && (
                           <span className="block text-[10px] font-normal text-slate-400">
-                            ({installmentPayments.length} payment{installmentPayments.length > 1 ? 's' : ''})
+                            ({calc.paymentLedger.length} payment{calc.paymentLedger.length > 1 ? 's' : ''})
                           </span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono font-bold">
-                        {balanceDue > 0 ? (
-                          <span className="text-amber-500">₹{balanceDue.toLocaleString('en-IN')}</span>
+                      <td className="py-3.5 px-3 text-right font-mono font-bold whitespace-nowrap">
+                        {calc.balanceDue > 0 ? (
+                          <span className="text-amber-500">₹{calc.balanceDue.toLocaleString('en-IN')}</span>
                         ) : (
                           <span className="text-emerald-500 font-normal">₹0 (Cleared)</span>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-center">
+                      <td className="py-3.5 px-3 text-right font-mono font-bold whitespace-nowrap">
+                        {calc.excessPaid > 0 ? (
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                            ₹{calc.excessPaid.toLocaleString('en-IN')}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 font-normal">₹0</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-3 text-center whitespace-nowrap">
                         <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          isFullyPaid
+                          calc.status === 'excess_paid'
+                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                            : calc.status === 'paid'
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : isPartiallyPaid
+                            : calc.status === 'partial'
                             ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                             : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-400'
                         }`}>
-                          {isFullyPaid ? 'Full Paid' : isPartiallyPaid ? 'Partial Paid' : 'Unpaid'}
+                          {calc.status === 'excess_paid'
+                            ? 'Excess Paid'
+                            : calc.status === 'paid'
+                            ? 'Full Paid'
+                            : calc.status === 'partial'
+                            ? 'Partial Paid'
+                            : 'Unpaid'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-center">
@@ -1014,46 +1147,47 @@ export const EmployeeManager: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              setPayingInstallment({
-                                emp,
-                                totalPayable,
-                                totalPaid,
-                                balanceDue
-                              });
-                              setInstallmentAmount(balanceDue > 0 ? balanceDue : 1000);
+                              setPayingInstallmentEmpId(emp.id);
+                              setInstallmentAmount(calc.balanceDue > 0 ? calc.balanceDue : 500);
                               setInstallmentDate(todayLocal());
                               setInstModeChoice(emp.preferredPaymentMode ? paymentModeToChoice(emp.preferredPaymentMode) : 'upi');
                               setInstallmentMode(emp.preferredPaymentMode || 'upi');
                               setInstAccountType(emp.preferredAccountType || (bankAccounts.length > 0 ? 'bank' : 'cash'));
                               setInstBankId(emp.preferredBankAccountId || bankAccounts[0]?.id || '');
-                              setInstallmentRef(`UPI-${emp.phone.substring(emp.phone.length - 4)}`);
-                              setInstallmentNotes(balanceDue > 0 ? 'Salary payout / partial installment' : 'Bonus / incentive payout');
+                              setInstallmentRef(`UPI-${emp.phone.substring(Math.max(0, emp.phone.length - 4))}`);
+                              setInstallmentNotes(calc.balanceDue > 0 ? 'Salary payout / partial installment' : 'Salary advance / incentive payout');
+                              setInstModalError(null);
                             }}
                             className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-xs ${
-                              balanceDue > 0
+                              calc.balanceDue > 0
                                 ? 'text-white bg-emerald-600 hover:bg-emerald-700'
                                 : (isDark ? 'text-emerald-300 bg-emerald-950/60 border border-emerald-800 hover:bg-emerald-900' : 'text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100')
                             }`}
                             title="Record Multi-Paid partial payment or advance"
                           >
                             <CreditCard className="w-3 h-3" />
-                            <span>{balanceDue > 0 ? '+ Multi Paid' : '+ Add Payment'}</span>
+                            <span>{calc.balanceDue > 0 ? '+ Multi Paid' : '+ Pay'}</span>
+                          </button>
+
+                          {/* Approved Earnings / Deductions Adjustments */}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAdjustmentsModal(emp)}
+                            className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
+                              (calc.totalAdditionalEarnings > 0 || calc.totalDeductions > 0)
+                                ? (isDark ? 'border-purple-700 bg-purple-950/40 text-purple-300 hover:bg-purple-900/50' : 'border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100')
+                                : (isDark ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-200 text-slate-700 hover:bg-slate-100')
+                            }`}
+                            title="Manage approved additional earnings & deductions"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                            <span>Adjust</span>
                           </button>
 
                           {/* Wage Slip & Breakdown */}
                           <button
                             type="button"
-                            onClick={() => {
-                              setViewingWageSlip({
-                                emp,
-                                sal: existingSal,
-                                gross: calculatedGross,
-                                summary,
-                                totalPayable,
-                                totalPaid,
-                                balanceDue
-                              });
-                            }}
+                            onClick={() => setViewingWageSlipEmpId(emp.id)}
                             className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
                               isDark ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-200 text-slate-700 hover:bg-slate-100'
                             }`}
@@ -1997,8 +2131,8 @@ export const EmployeeManager: React.FC = () => {
         </div>
       )}
 
-      {/* 2. MULTI-PAID INSTALLMENT MODAL (Module 3 - Requirement 4) */}
-      {payingInstallment && (
+      {/* 2. MULTI-PAID INSTALLMENT MODAL (Live Attendance + Ledger Calculation) */}
+      {payingInstallmentEmp && payingInstallmentCalc && (
         <div className="sgs-modal-backdrop">
           <div className={`sgs-modal-sheet sm:max-w-lg block overflow-y-auto p-4 sm:p-5 space-y-3.5 animate-in fade-in zoom-in-95 duration-150 ${
             isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
@@ -2010,12 +2144,14 @@ export const EmployeeManager: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-base font-bold">Multi-Paid Salary Installment</h3>
-                  <p className="text-xs text-slate-400">{payingInstallment.emp.name} · Month: {salaryMonth}</p>
+                  <p className="text-xs text-slate-400">
+                    {payingInstallmentEmp.name} · {salaryMonth} · {payingInstallmentCalc.fullDays} Full, {payingInstallmentCalc.halfDays} Half Days
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setPayingInstallment(null)}
+                onClick={() => setPayingInstallmentEmpId(null)}
                 className="text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2023,20 +2159,48 @@ export const EmployeeManager: React.FC = () => {
             </div>
 
             {/* Payout Summary Breakdown */}
-            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
               <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Gross Payable</span>
-                <span className="text-sm font-bold font-mono">₹{payingInstallment.totalPayable.toLocaleString('en-IN')}</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Gross Earnings</span>
+                <span className="text-sm font-bold font-mono">₹{payingInstallmentCalc.grossEarnings.toLocaleString('en-IN')}</span>
               </div>
               <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                <span className="text-[10px] uppercase font-bold text-slate-400 block">Paid So Far</span>
-                <span className="text-sm font-bold font-mono text-emerald-600">₹{payingInstallment.totalPaid.toLocaleString('en-IN')}</span>
+                <span className="text-[10px] uppercase font-bold text-blue-500 block">Net Payable</span>
+                <span className="text-sm font-bold font-mono text-blue-600 dark:text-blue-400">₹{payingInstallmentCalc.netPayable.toLocaleString('en-IN')}</span>
+              </div>
+              <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                <span className="text-[10px] uppercase font-bold text-emerald-500 block">Total Paid</span>
+                <span className="text-sm font-bold font-mono text-emerald-600">₹{payingInstallmentCalc.totalPaid.toLocaleString('en-IN')}</span>
               </div>
               <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-amber-950/30 border-amber-900/60' : 'bg-amber-50 border-amber-200'}`}>
                 <span className="text-[10px] uppercase font-bold text-amber-600 block">Balance Due</span>
-                <span className="text-sm font-bold font-mono text-amber-600">₹{payingInstallment.balanceDue.toLocaleString('en-IN')}</span>
+                <span className="text-sm font-bold font-mono text-amber-600">₹{payingInstallmentCalc.balanceDue.toLocaleString('en-IN')}</span>
               </div>
             </div>
+
+            {(payingInstallmentCalc.totalAdditionalEarnings > 0 || payingInstallmentCalc.totalDeductions > 0) && (
+              <div className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'
+              }`}>
+                <span>Gross ₹{payingInstallmentCalc.grossEarnings.toLocaleString('en-IN')}</span>
+                {payingInstallmentCalc.totalAdditionalEarnings > 0 && (
+                  <span className="text-emerald-600 font-semibold">+ Add. ₹{payingInstallmentCalc.totalAdditionalEarnings.toLocaleString('en-IN')}</span>
+                )}
+                {payingInstallmentCalc.totalDeductions > 0 && (
+                  <span className="text-rose-500 font-semibold">- Deduct. ₹{payingInstallmentCalc.totalDeductions.toLocaleString('en-IN')}</span>
+                )}
+                <span className="font-bold">= Net ₹{payingInstallmentCalc.netPayable.toLocaleString('en-IN')}</span>
+              </div>
+            )}
+
+            {payingInstallmentCalc.excessPaid > 0 && (
+              <div className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
+                isDark ? 'bg-indigo-950/40 border-indigo-800 text-indigo-200' : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+              }`}>
+                <span className="font-semibold">Excess Paid / Employee Advance:</span>
+                <span className="font-mono font-bold">₹{payingInstallmentCalc.excessPaid.toLocaleString('en-IN')}</span>
+              </div>
+            )}
 
             {/* Form */}
             <form onSubmit={handleConfirmInstallmentPayment} className="space-y-3 text-xs">
@@ -2050,7 +2214,6 @@ export const EmployeeManager: React.FC = () => {
                     type="number"
                     required
                     min="1"
-                    max={payingInstallment.balanceDue > 0 ? payingInstallment.balanceDue * 2 : 100000}
                     value={installmentAmount}
                     onChange={(e) => setInstallmentAmount(Number(e.target.value))}
                     className={`w-full pl-8 pr-3 py-2 rounded-xl text-sm font-mono font-bold focus:outline-none ${
@@ -2058,23 +2221,25 @@ export const EmployeeManager: React.FC = () => {
                     }`}
                   />
                 </div>
-                <div className="flex items-center gap-1.5 mt-1.5">
-                  <span className="text-[10px] text-slate-400">Quick fill:</span>
-                  <button
-                    type="button"
-                    onClick={() => setInstallmentAmount(payingInstallment.balanceDue)}
-                    className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 cursor-pointer"
-                  >
-                    Full Balance (₹{payingInstallment.balanceDue.toLocaleString('en-IN')})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInstallmentAmount(Math.round(payingInstallment.balanceDue / 2))}
-                    className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 cursor-pointer"
-                  >
-                    Half (₹{Math.round(payingInstallment.balanceDue / 2).toLocaleString('en-IN')})
-                  </button>
-                </div>
+                {payingInstallmentCalc.balanceDue > 0 && (
+                  <div className="flex items-center gap-1.5 mt-1.5">
+                    <span className="text-[10px] text-slate-400">Quick fill:</span>
+                    <button
+                      type="button"
+                      onClick={() => setInstallmentAmount(payingInstallmentCalc.balanceDue)}
+                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      Full Balance (₹{payingInstallmentCalc.balanceDue.toLocaleString('en-IN')})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInstallmentAmount(Math.round(payingInstallmentCalc.balanceDue / 2))}
+                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 cursor-pointer"
+                    >
+                      Half (₹{Math.round(payingInstallmentCalc.balanceDue / 2).toLocaleString('en-IN')})
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -2129,7 +2294,7 @@ export const EmployeeManager: React.FC = () => {
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setPayingInstallment(null)}
+                  onClick={() => setPayingInstallmentEmpId(null)}
                   className="px-4 py-2 text-xs rounded-xl font-medium border border-slate-300 dark:border-slate-700 cursor-pointer"
                 >
                   Cancel
@@ -2146,8 +2311,239 @@ export const EmployeeManager: React.FC = () => {
         </div>
       )}
 
-      {/* 3. DETAILED WAGE SLIP & PAYMENT LOGS MODAL (Module 3) */}
-      {viewingWageSlip && (
+      {/* 2B. APPROVED ADDITIONAL EARNINGS & DEDUCTIONS MODAL */}
+      {adjustingEmp && adjustingCalc && (
+        <div className="sgs-modal-backdrop">
+          <div className={`sgs-modal-sheet sm:max-w-xl animate-in fade-in zoom-in-95 duration-150 ${
+            isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+          }`}>
+            <div className={`px-5 py-4 border-b flex items-center justify-between shrink-0 ${
+              isDark ? 'border-slate-800' : 'border-slate-200'
+            }`}>
+              <div className="flex items-center gap-2.5">
+                <SlidersHorizontal className="w-5 h-5 text-purple-600" />
+                <div>
+                  <h3 className="text-base font-bold">Approved Earnings & Deductions</h3>
+                  <p className="text-xs text-slate-400">{adjustingEmp.name} · Month: {salaryMonth}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdjustingEmpId(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 text-xs">
+              {(() => {
+                const draftAddTotal = draftAdditionalEarnings.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+                const draftDedTotal = draftDeductions.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+                const previewNet = Math.max(0, adjustingCalc.grossEarnings + draftAddTotal - draftDedTotal);
+                const previewBalance = Math.max(0, previewNet - adjustingCalc.totalPaid);
+                const previewExcess = Math.max(0, adjustingCalc.totalPaid - previewNet);
+                return (
+                  <>
+                    <div className={`p-3 rounded-xl border grid grid-cols-2 sm:grid-cols-4 gap-2 text-center ${
+                      isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                    }`}>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Gross Earnings</span>
+                        <span className="font-mono font-bold text-sm">₹{adjustingCalc.grossEarnings.toLocaleString('en-IN')}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-blue-500 block">Preview Net Payable</span>
+                        <span className="font-mono font-bold text-sm text-blue-600">₹{previewNet.toLocaleString('en-IN')}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-emerald-500 block">Total Paid</span>
+                        <span className="font-mono font-bold text-sm text-emerald-600">₹{adjustingCalc.totalPaid.toLocaleString('en-IN')}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-amber-500 block">
+                          {previewExcess > 0 ? 'Excess / Adv' : 'Balance Due'}
+                        </span>
+                        <span className={`font-mono font-bold text-sm ${previewExcess > 0 ? 'text-indigo-500' : 'text-amber-600'}`}>
+                          ₹{(previewExcess > 0 ? previewExcess : previewBalance).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Approved Additional Earnings */}
+                    <div className={`p-3.5 rounded-xl border space-y-2.5 ${
+                      isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-emerald-50/40 border-emerald-200/70'
+                    }`}>
+                      <h4 className="font-bold text-emerald-600 uppercase text-[11px]">
+                        Approved Additional Earnings (Bonus / Overtime / Allowance)
+                      </h4>
+                      {draftAdditionalEarnings.length === 0 ? (
+                        <p className="text-slate-400 italic text-[11px]">No additional earnings recorded.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {draftAdditionalEarnings.map((item) => (
+                            <div
+                              key={item.id}
+                              className={`flex items-center justify-between px-3 py-1.5 rounded-lg border ${
+                                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-emerald-100'
+                              }`}
+                            >
+                              <span className="font-medium">{item.reason}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-emerald-600">+₹{item.amount.toLocaleString('en-IN')}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDraftAdditionalEarnings(prev => prev.filter(x => x.id !== item.id))}
+                                  className="text-rose-500 hover:text-rose-600 cursor-pointer"
+                                  title="Remove"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={newAddReason}
+                          onChange={e => setNewAddReason(e.target.value)}
+                          placeholder="Reason (e.g. Overtime / Site Bonus)"
+                          className={`flex-1 rounded-lg px-3 py-1.5 border ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                          }`}
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          value={newAddAmount}
+                          onChange={e => setNewAddAmount(e.target.value)}
+                          placeholder="Amount ₹"
+                          className={`w-full sm:w-28 rounded-lg px-3 py-1.5 border font-mono ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const amt = Number(newAddAmount);
+                            if (!newAddReason.trim() || !(amt > 0)) return;
+                            setDraftAdditionalEarnings(prev => [
+                              ...prev,
+                              { id: `add-${Date.now()}`, reason: newAddReason.trim(), amount: amt, date: todayLocal() }
+                            ]);
+                            setNewAddReason('');
+                            setNewAddAmount('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Approved Deductions */}
+                    <div className={`p-3.5 rounded-xl border space-y-2.5 ${
+                      isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-rose-50/40 border-rose-200/70'
+                    }`}>
+                      <h4 className="font-bold text-rose-500 uppercase text-[11px]">
+                        Approved Deductions (Advance Recovery / Damage / Penalty)
+                      </h4>
+                      {draftDeductions.length === 0 ? (
+                        <p className="text-slate-400 italic text-[11px]">No deductions recorded. Net Payable equals Gross + Additional Earnings.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {draftDeductions.map((item) => (
+                            <div
+                              key={item.id}
+                              className={`flex items-center justify-between px-3 py-1.5 rounded-lg border ${
+                                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-rose-100'
+                              }`}
+                            >
+                              <span className="font-medium">{item.reason}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-rose-500">-₹{item.amount.toLocaleString('en-IN')}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDraftDeductions(prev => prev.filter(x => x.id !== item.id))}
+                                  className="text-rose-500 hover:text-rose-600 cursor-pointer"
+                                  title="Remove"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={newDedReason}
+                          onChange={e => setNewDedReason(e.target.value)}
+                          placeholder="Deduction reason (e.g. Salary Advance Recovery)"
+                          className={`flex-1 rounded-lg px-3 py-1.5 border ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                          }`}
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          value={newDedAmount}
+                          onChange={e => setNewDedAmount(e.target.value)}
+                          placeholder="Amount ₹"
+                          className={`w-full sm:w-28 rounded-lg px-3 py-1.5 border font-mono ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const amt = Number(newDedAmount);
+                            if (!newDedReason.trim() || !(amt > 0)) return;
+                            setDraftDeductions(prev => [
+                              ...prev,
+                              { id: `ded-${Date.now()}`, reason: newDedReason.trim(), amount: amt, date: todayLocal() }
+                            ]);
+                            setNewDedReason('');
+                            setNewDedAmount('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className={`px-5 py-3 border-t flex items-center justify-end gap-2 shrink-0 ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+            }`}>
+              <button
+                type="button"
+                onClick={() => setAdjustingEmpId(null)}
+                className="px-4 py-2 text-xs rounded-xl font-medium border border-slate-300 dark:border-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveAdjustments}
+                className="px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-xl cursor-pointer"
+              >
+                Save Adjustments
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. DETAILED WAGE SLIP & PAYMENT LOGS MODAL (Live Attendance & Ledger Calculation) */}
+      {viewingWageSlipEmp && viewingWageSlipCalc && (
         <div className="sgs-modal-backdrop">
           <div className={`sgs-modal-sheet sm:max-w-2xl animate-in fade-in zoom-in-95 duration-200 ${
             isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
@@ -2174,7 +2570,7 @@ export const EmployeeManager: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewingWageSlip(null)}
+                  onClick={() => setViewingWageSlipEmpId(null)}
                   className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -2206,25 +2602,31 @@ export const EmployeeManager: React.FC = () => {
               }`}>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Employee Name</span>
-                  <p className="font-bold text-sm">{viewingWageSlip.emp.name}</p>
+                  <p className="font-bold text-sm">{viewingWageSlipEmp.name}</p>
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Designation</span>
-                  <p className="font-medium text-slate-600 dark:text-slate-300">{viewingWageSlip.emp.role}</p>
+                  <p className="font-medium text-slate-600 dark:text-slate-300">{viewingWageSlipEmp.role}</p>
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Contact Phone</span>
-                  <p className="font-mono">{viewingWageSlip.emp.phone}</p>
+                  <p className="font-mono">{viewingWageSlipEmp.phone}</p>
                 </div>
                 <div>
-                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Daily Wage Rate</span>
-                  <p className="font-mono font-bold text-purple-600">₹{viewingWageSlip.emp.dailySalary} / day</p>
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                    {viewingWageSlipCalc.salaryType === 'monthly' ? 'Monthly Salary Rate' : 'Daily Wage Rate'}
+                  </span>
+                  <p className="font-mono font-bold text-purple-600">
+                    {viewingWageSlipCalc.salaryType === 'monthly'
+                      ? `₹${(viewingWageSlipEmp.monthlySalary || viewingWageSlipCalc.dailyWage * 26).toLocaleString('en-IN')} / mo`
+                      : `₹${viewingWageSlipCalc.dailyWage.toLocaleString('en-IN')} / day`}
+                  </p>
                 </div>
               </div>
 
               {/* Attendance & Earnings Breakdown Table */}
               <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Earnings & Working Days</h4>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Earnings & Approved Adjustments</h4>
                 <div className={`rounded-xl border overflow-hidden text-xs ${
                   isDark ? 'border-slate-800' : 'border-slate-200'
                 }`}>
@@ -2241,34 +2643,73 @@ export const EmployeeManager: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
-                        <tr>
-                          <td className="py-2.5 px-3 font-semibold">Attendance Worked Days</td>
-                          <td className="py-2.5 px-3 text-center font-mono">
-                            {viewingWageSlip.summary.effectiveDays} Days ({viewingWageSlip.summary.presentCount} Full, {viewingWageSlip.summary.halfDayCount} Half)
+                        {viewingWageSlipCalc.salaryType === 'daily' ? (
+                          <>
+                            <tr>
+                              <td className="py-2.5 px-3 font-semibold">Full Days Worked</td>
+                              <td className="py-2.5 px-3 text-center font-mono">{viewingWageSlipCalc.fullDays} Full Days</td>
+                              <td className="py-2.5 px-3 text-right font-mono">₹{viewingWageSlipCalc.dailyWage.toLocaleString('en-IN')}</td>
+                              <td className="py-2.5 px-3 text-right font-mono font-bold">
+                                ₹{(viewingWageSlipCalc.fullDays * viewingWageSlipCalc.dailyWage).toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                            {viewingWageSlipCalc.halfDays > 0 && (
+                              <tr>
+                                <td className="py-2 px-3 font-semibold">Half Days Worked</td>
+                                <td className="py-2 px-3 text-center font-mono">{viewingWageSlipCalc.halfDays} Half Days</td>
+                                <td className="py-2 px-3 text-right font-mono">₹{(viewingWageSlipCalc.dailyWage / 2).toLocaleString('en-IN')}</td>
+                                <td className="py-2 px-3 text-right font-mono font-bold">
+                                  ₹{(viewingWageSlipCalc.halfDays * (viewingWageSlipCalc.dailyWage / 2)).toLocaleString('en-IN')}
+                                </td>
+                              </tr>
+                            )}
+                          </>
+                        ) : (
+                          <tr>
+                            <td className="py-2.5 px-3 font-semibold">Monthly Base Salary</td>
+                            <td className="py-2.5 px-3 text-center font-mono">
+                              {viewingWageSlipCalc.effectiveDays} Days ({viewingWageSlipCalc.fullDays} Full, {viewingWageSlipCalc.halfDays} Half)
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">₹{(viewingWageSlipEmp.monthlySalary || viewingWageSlipCalc.dailyWage * 26).toLocaleString('en-IN')}</td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold">
+                              ₹{viewingWageSlipCalc.grossEarnings.toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        )}
+
+                        <tr className={isDark ? 'bg-slate-950/40 font-semibold' : 'bg-slate-50/70 font-semibold'}>
+                          <td colSpan={3} className="py-2 px-3 text-right text-slate-500">Gross Earnings:</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold">
+                            ₹{viewingWageSlipCalc.grossEarnings.toLocaleString('en-IN')}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono">₹{viewingWageSlip.emp.dailySalary}</td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold">₹{viewingWageSlip.gross.toLocaleString('en-IN')}</td>
                         </tr>
-                        {viewingWageSlip.sal?.bonus && viewingWageSlip.sal.bonus > 0 ? (
-                          <tr>
-                            <td className="py-2 px-3 text-emerald-600">Performance Bonus / Incentive</td>
-                            <td className="py-2 px-3 text-center font-mono">—</td>
+
+                        {viewingWageSlipCalc.additionalEarningItems.map((item) => (
+                          <tr key={item.id}>
+                            <td className="py-2 px-3 text-emerald-600 font-medium">+ {item.reason}</td>
+                            <td className="py-2 px-3 text-center font-mono text-slate-400">Approved Addition</td>
                             <td className="py-2 px-3 text-right font-mono">—</td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-600">+₹{viewingWageSlip.sal.bonus.toLocaleString('en-IN')}</td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-600">
+                              +₹{item.amount.toLocaleString('en-IN')}
+                            </td>
                           </tr>
-                        ) : null}
-                        {viewingWageSlip.sal?.advanceDeduction && viewingWageSlip.sal.advanceDeduction > 0 ? (
-                          <tr>
-                            <td className="py-2 px-3 text-rose-500">Advance Salary Deduction</td>
-                            <td className="py-2 px-3 text-center font-mono">—</td>
+                        ))}
+
+                        {viewingWageSlipCalc.deductionItems.map((item) => (
+                          <tr key={item.id}>
+                            <td className="py-2 px-3 text-rose-500 font-medium">- {item.reason}</td>
+                            <td className="py-2 px-3 text-center font-mono text-slate-400">Approved Deduction</td>
                             <td className="py-2 px-3 text-right font-mono">—</td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold text-rose-500">-₹{viewingWageSlip.sal.advanceDeduction.toLocaleString('en-IN')}</td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-rose-500">
+                              -₹{item.amount.toLocaleString('en-IN')}
+                            </td>
                           </tr>
-                        ) : null}
+                        ))}
+
                         <tr className={isDark ? 'bg-slate-950/80 font-bold' : 'bg-slate-50 font-bold'}>
                           <td colSpan={3} className="py-2.5 px-3 text-right">Net Payable for Month:</td>
                           <td className="py-2.5 px-3 text-right font-mono text-purple-600 text-sm">
-                            ₹{viewingWageSlip.totalPayable.toLocaleString('en-IN')}
+                            ₹{viewingWageSlipCalc.netPayable.toLocaleString('en-IN')}
                           </td>
                         </tr>
                       </tbody>
@@ -2281,11 +2722,18 @@ export const EmployeeManager: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Payment Installment Logs ({viewingWageSlip.sal?.payments?.length || (viewingWageSlip.totalPaid > 0 ? 1 : 0)} records)
+                    Payment Installment Logs ({viewingWageSlipCalc.paymentLedger.length} record{viewingWageSlipCalc.paymentLedger.length === 1 ? '' : 's'})
                   </h4>
-                  <span className={`text-xs font-bold font-mono ${viewingWageSlip.balanceDue > 0 ? 'text-amber-500' : 'text-emerald-500'}`}>
-                    Balance Due: ₹{viewingWageSlip.balanceDue.toLocaleString('en-IN')}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className={`text-xs font-bold font-mono ${viewingWageSlipCalc.balanceDue > 0 ? 'text-amber-500' : 'text-emerald-500'}`}>
+                      Balance Due: ₹{viewingWageSlipCalc.balanceDue.toLocaleString('en-IN')}
+                    </span>
+                    {viewingWageSlipCalc.excessPaid > 0 && (
+                      <span className="text-xs font-bold font-mono px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                        Excess Paid / Advance: ₹{viewingWageSlipCalc.excessPaid.toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className={`rounded-xl border overflow-hidden text-xs ${
@@ -2305,24 +2753,16 @@ export const EmployeeManager: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
-                        {viewingWageSlip.sal?.payments && viewingWageSlip.sal.payments.length > 0 ? (
-                          viewingWageSlip.sal.payments.map((p, pIdx) => (
+                        {viewingWageSlipCalc.paymentLedger.length > 0 ? (
+                          viewingWageSlipCalc.paymentLedger.map((p, pIdx) => (
                             <tr key={p.id || pIdx}>
                               <td className="py-2 px-3 font-mono">{p.paymentDate}</td>
                               <td className="py-2 px-3 uppercase text-[10px] font-bold text-slate-500">{p.paymentMode}</td>
                               <td className="py-2 px-3 font-mono text-slate-500">{p.referenceNumber || '—'}</td>
-                              <td className="py-2 px-3 text-slate-400 truncate max-w-[140px]">{p.notes || 'Salary Installment'}</td>
+                              <td className="py-2 px-3 text-slate-400 truncate max-w-[160px]">{p.notes || 'Salary Installment'}</td>
                               <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600">₹{p.amount.toLocaleString('en-IN')}</td>
                             </tr>
                           ))
-                        ) : viewingWageSlip.totalPaid > 0 ? (
-                          <tr>
-                            <td className="py-2 px-3 font-mono">{viewingWageSlip.sal?.paymentDate || 'Paid'}</td>
-                            <td className="py-2 px-3 uppercase text-[10px] font-bold text-slate-500">{viewingWageSlip.sal?.paymentMode || 'UPI'}</td>
-                            <td className="py-2 px-3 font-mono text-slate-500">{viewingWageSlip.sal?.referenceNumber || '—'}</td>
-                            <td className="py-2 px-3 text-slate-400">Salary Payment</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600">₹{viewingWageSlip.totalPaid.toLocaleString('en-IN')}</td>
-                          </tr>
                         ) : (
                           <tr>
                             <td colSpan={5} className="py-4 text-center text-slate-400 italic">
@@ -2333,7 +2773,7 @@ export const EmployeeManager: React.FC = () => {
                         <tr className={isDark ? 'bg-slate-950/80 font-bold' : 'bg-slate-50 font-bold'}>
                           <td colSpan={4} className="py-2.5 px-3 text-right">Total Paid So Far:</td>
                           <td className="py-2.5 px-3 text-right font-mono text-emerald-600 text-sm">
-                            ₹{viewingWageSlip.totalPaid.toLocaleString('en-IN')}
+                            ₹{viewingWageSlipCalc.totalPaid.toLocaleString('en-IN')}
                           </td>
                         </tr>
                       </tbody>
@@ -2342,8 +2782,38 @@ export const EmployeeManager: React.FC = () => {
                 </div>
               </div>
 
+              {/* Clear Final Settlement Summary Box */}
+              <div className={`p-3.5 rounded-xl border grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs ${
+                isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}>
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Gross Earnings</span>
+                  <span className="font-mono font-bold">₹{viewingWageSlipCalc.grossEarnings.toLocaleString('en-IN')}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Deductions</span>
+                  <span className="font-mono font-bold text-rose-500">₹{viewingWageSlipCalc.totalDeductions.toLocaleString('en-IN')}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-blue-500 block">Net Payable</span>
+                  <span className="font-mono font-bold text-blue-600">₹{viewingWageSlipCalc.netPayable.toLocaleString('en-IN')}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-emerald-500 block">Total Paid</span>
+                  <span className="font-mono font-bold text-emerald-600">₹{viewingWageSlipCalc.totalPaid.toLocaleString('en-IN')}</span>
+                </div>
+                <div>
+                  <span className={`text-[10px] uppercase font-bold block ${viewingWageSlipCalc.excessPaid > 0 ? 'text-indigo-500' : 'text-amber-500'}`}>
+                    {viewingWageSlipCalc.excessPaid > 0 ? 'Excess / Advance' : 'Balance Due'}
+                  </span>
+                  <span className={`font-mono font-bold ${viewingWageSlipCalc.excessPaid > 0 ? 'text-indigo-600' : 'text-amber-600'}`}>
+                    ₹{(viewingWageSlipCalc.excessPaid > 0 ? viewingWageSlipCalc.excessPaid : viewingWageSlipCalc.balanceDue).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+
               {/* Signatures & Stamp */}
-              <div className="grid grid-cols-2 pt-8 text-center text-xs text-slate-400">
+              <div className="grid grid-cols-2 pt-6 text-center text-xs text-slate-400">
                 <div className="border-t border-slate-300 dark:border-slate-700 pt-2 mx-8">
                   <p className="font-medium text-slate-600 dark:text-slate-300">Employee Signature</p>
                   <p className="text-[10px] text-slate-400">I acknowledge receipt of wages</p>

@@ -262,6 +262,51 @@
         "date": { "type": "string" }
       },
       "required": ["id", "investmentId", "type", "amount", "date"]
+    },
+    "MoneyContact": {
+      "title": "MoneyContact",
+      "description": "General Money Flow contact (Friend, Relative, Customer, Vendor, Employee, Other)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "contactType": { "type": "string", "enum": ["customer", "vendor", "employee", "friend", "relative", "other"] },
+        "notes": { "type": "string" }
+      },
+      "required": ["id", "name", "contactType"]
+    },
+    "MoneyLentRecord": {
+      "title": "MoneyLentRecord",
+      "description": "Loan given / money lent receivable tracked separately from operating expenses",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "contactId": { "type": "string" },
+        "personName": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "contactType": { "type": "string" },
+        "amountGiven": { "type": "number" },
+        "dateGiven": { "type": "string" },
+        "outstandingBalance": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "settled"] }
+      },
+      "required": ["id", "personName", "amountGiven", "dateGiven", "status"]
+    },
+    "MoneyLentRepayment": {
+      "title": "MoneyLentRepayment",
+      "description": "Loan repayment received back (principal reduces receivable; interest tracked as income)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "moneyLentId": { "type": "string" },
+        "personName": { "type": "string" },
+        "date": { "type": "string" },
+        "principalReturned": { "type": "number" },
+        "interestReceived": { "type": "number" },
+        "totalReceived": { "type": "number" }
+      },
+      "required": ["id", "moneyLentId", "date", "totalReceived"]
     }
   },
   "firestore": {
@@ -336,6 +381,18 @@
     "/investment_transactions/{txId}": {
       "schema": { "$ref": "#/entities/InvestmentTransaction" },
       "description": "Investment contributions, withdrawals, and valuation history"
+    },
+    "/money_contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/MoneyContact" },
+      "description": "Saved contacts for Money Out, personal transfers, and lending"
+    },
+    "/money_lent/{lentId}": {
+      "schema": { "$ref": "#/entities/MoneyLentRecord" },
+      "description": "Loans given / money lent receivables"
+    },
+    "/money_lent_repayments/{repayId}": {
+      "schema": { "$ref": "#/entities/MoneyLentRepayment" },
+      "description": "Repayments received against loans given"
     }
   }
 }

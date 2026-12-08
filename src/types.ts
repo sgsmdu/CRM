@@ -462,9 +462,26 @@ export type CashFlowAccountingNature =
   | 'loan_principal'
   | 'loan_interest'
   | 'loan_disbursement'
+  | 'loan_given'
+  | 'loan_return_principal'
+  | 'loan_return_interest'
+  | 'personal_transfer'
   | 'savings_transfer'
   | 'investment_transfer'
   | 'investment_return';
+
+export type ContactType = 'customer' | 'vendor' | 'employee' | 'friend' | 'relative' | 'other';
+
+export type MoneyOutTxType =
+  | 'regular_expense'
+  | 'vendor_payment'
+  | 'customer_refund'
+  | 'loan_given'
+  | 'employee_advance'
+  | 'personal_transfer'
+  | 'other_payment';
+
+export type LendingInterestType = 'none' | 'interest' | 'manual';
 
 export interface CashFlowEntry {
   id: string;
@@ -492,19 +509,27 @@ export interface CashFlowEntry {
   isTransfer?: boolean; // True for internal transfers (excluded from P&L / Income / Expense metrics)
   transferType?: 'cash_to_bank' | 'bank_to_cash' | 'bank_to_bank' | 'to_savings' | 'from_savings' | 'to_investment' | 'from_investment';
   payeeOrCustomer?: string; // Contact or company name
+  contactId?: string; // Saved MoneyContact / Customer / Vendor / Employee ID
+  contactType?: ContactType; // Customer / Vendor / Employee / Friend / Relative / Other
+  contactPhone?: string;
   customerId?: string;
   vendorId?: string;
+  employeeId?: string;
   jobCardId?: string;
   invoiceId?: string;
   invoiceNumber?: string;
   vendorBillId?: string;
   loanId?: string;
   loanPaymentId?: string;
+  moneyLentId?: string;
+  moneyLentRepaymentId?: string;
+  paymentReason?: string; // Mandatory payment purpose / reason for Money Out
+  moneyOutTxType?: MoneyOutTxType;
   recurringExpenseId?: string;
   recurringDueId?: string;
   savingsAccountId?: string;
   investmentId?: string;
-  sourceModule?: 'billing' | 'job_card' | 'customer' | 'vendor' | 'salary' | 'money_flow' | 'transfer' | 'loan' | 'recurring' | 'savings' | 'investment' | 'other';
+  sourceModule?: 'billing' | 'job_card' | 'customer' | 'vendor' | 'salary' | 'money_flow' | 'transfer' | 'loan' | 'lending' | 'recurring' | 'savings' | 'investment' | 'other';
   sourceDocId?: string;
   paymentRecordId?: string;
   uniqueSourceKey?: string;
@@ -575,6 +600,7 @@ export interface AdminSettings {
   // Money Flow & Accounts
   openingCashBalance?: number; // Starting cash in hand balance (₹)
   defaultReminderDays?: number; // Configurable upcoming payment reminder days
+  customMoneyOutReasons?: string[]; // User-added custom Money Out reasons
 }
 
 export interface Employee {
@@ -627,6 +653,14 @@ export interface AttendanceRecord {
   notes?: string;
 }
 
+export interface SalaryAdjustmentItem {
+  id: string;
+  reason: string;
+  amount: number;
+  date?: string;
+  approvedBy?: string;
+}
+
 export interface SalaryInstallment {
   id: string;
   amount: number;
@@ -648,6 +682,8 @@ export interface SalaryPayment {
   calculatedSalary: number;
   advanceDeduction: number;
   bonus: number;
+  additionalEarnings?: SalaryAdjustmentItem[]; // Approved itemized additional earnings (bonus, overtime, incentive)
+  deductions?: SalaryAdjustmentItem[]; // Approved itemized deductions (advance recovery, fine, etc.)
   netPaid: number;
   paymentDate: string;
   paymentMode: PaymentMode;
@@ -1103,4 +1139,76 @@ export interface FinancialAlertItem {
   isPaid: boolean;
   actionTab: 'loans' | 'emi_calendar' | 'recurring' | 'salary';
 }
+
+// ============================================================================
+// CONTACTS DIRECTORY, PERSONAL TRANSFERS & MONEY LENDING (LOAN RECEIVABLES)
+// ============================================================================
+
+export interface MoneyContact {
+  id: string;
+  name: string;
+  phone?: string;
+  contactType: ContactType;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+}
+
+export interface MoneyLentRecord {
+  id: string;
+  contactId?: string;
+  personName: string;
+  mobileNumber?: string;
+  contactType: ContactType;
+  amountGiven: number;
+  dateGiven: string; // YYYY-MM-DD
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  expectedReturnDate?: string; // YYYY-MM-DD (optional)
+  interestType: LendingInterestType;
+  interestRateOrAmount?: number; // % or manual amount depending on interestType
+  reason: string;
+  notes?: string;
+  attachmentUrl?: string;
+  totalPrincipalReturned: number;
+  totalInterestReceived: number;
+  outstandingBalance: number;
+  status: 'active' | 'settled';
+  cashFlowEntryId?: string;
+  uniqueSourceKey?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+}
+
+export interface MoneyLentRepayment {
+  id: string;
+  moneyLentId: string;
+  contactId?: string;
+  personName: string;
+  mobileNumber?: string;
+  date: string; // YYYY-MM-DD
+  principalReturned: number;
+  interestReceived: number;
+  totalReceived: number;
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  notes?: string;
+  principalCashFlowId?: string;
+  interestCashFlowId?: string;
+  uniqueSourceKey?: string;
+  isReversed?: boolean;
+  createdAt: string;
+  createdBy?: string;
+}
+
 

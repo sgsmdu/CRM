@@ -48,6 +48,10 @@ import {
   SavingsTransaction,
   InvestmentAccount,
   InvestmentTransaction,
+  SalaryAdjustmentItem,
+  MoneyContact,
+  MoneyLentRecord,
+  MoneyLentRepayment,
 } from '../types';
 import {
   ensureDefaultCategories,
@@ -61,6 +65,7 @@ import {
   applyJobCardEdit,
 } from '../utils/customerSync';
 import * as AdvFin from '../utils/advancedFinance';
+import * as MoneyLending from '../utils/moneyLending';
 import { 
   fetchUserRoleFromFirestore, 
   subscribeToAllowedUsers, 
@@ -313,6 +318,20 @@ interface SgsContextType {
   recordInvestmentTransaction: (
     input: Omit<AdvFin.RecordInvestmentTxInput, 'createdBy'>
   ) => { success: boolean; transaction?: InvestmentTransaction; duplicate?: boolean; error?: string };
+
+  // Contacts, Personal Transfers & Money Lending (Receivable)
+  moneyContacts: MoneyContact[];
+  moneyLentRecords: MoneyLentRecord[];
+  moneyLentRepayments: MoneyLentRepayment[];
+  addMoneyContact: (contact: Omit<MoneyContact, 'id' | 'createdAt' | 'updatedAt'>) => MoneyContact;
+  updateMoneyContact: (id: string, updates: Partial<MoneyContact>) => void;
+  deleteMoneyContact: (id: string) => void;
+  recordLoanGiven: (
+    input: Omit<MoneyLending.RecordLoanGivenInput, 'createdBy'>
+  ) => { success: boolean; record?: MoneyLentRecord; duplicate?: boolean; error?: string };
+  recordLoanReturn: (
+    input: Omit<MoneyLending.RecordLoanReturnInput, 'createdBy'>
+  ) => { success: boolean; repayment?: MoneyLentRepayment; duplicate?: boolean; error?: string };
   
   // Admin Settings
   updateAdminSettings: (updates: Partial<AdminSettings>) => Promise<{ ok: boolean; error?: string }>;
@@ -369,6 +388,14 @@ interface SgsContextType {
       paidBy?: string;
     },
     totalPayableContext?: number
+  ) => void;
+  updateSalaryAdjustments: (
+    employeeId: string,
+    month: string,
+    adjustments: {
+      additionalEarnings: SalaryAdjustmentItem[];
+      deductions: SalaryAdjustmentItem[];
+    }
   ) => void;
   allocateWorkToEmployee: (allocation: Omit<WorkAllocation, 'id'>) => WorkAllocation;
   removeWorkAllocation: (id: string) => void;
@@ -807,6 +834,36 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  const [moneyContacts, setMoneyContacts] = useState<MoneyContact[]>(() => {
+    try {
+      const stored = localStorage.getItem(`${STORAGE_KEY}_money_contacts`);
+      const raw: MoneyContact[] = stored ? JSON.parse(stored) : [];
+      return deduplicateById(raw, 'mcon');
+    } catch {
+      return [];
+    }
+  });
+
+  const [moneyLentRecords, setMoneyLentRecords] = useState<MoneyLentRecord[]>(() => {
+    try {
+      const stored = localStorage.getItem(`${STORAGE_KEY}_money_lent`);
+      const raw: MoneyLentRecord[] = stored ? JSON.parse(stored) : [];
+      return deduplicateById(raw, 'mlent');
+    } catch {
+      return [];
+    }
+  });
+
+  const [moneyLentRepayments, setMoneyLentRepayments] = useState<MoneyLentRepayment[]>(() => {
+    try {
+      const stored = localStorage.getItem(`${STORAGE_KEY}_money_lent_repayments`);
+      const raw: MoneyLentRepayment[] = stored ? JSON.parse(stored) : [];
+      return deduplicateById(raw, 'mlrep');
+    } catch {
+      return [];
+    }
+  });
+
   // Dedicated Manual Quotation States (Independent of Stock & Billing)
   const [quotations, setQuotations] = useState<ManualQuotation[]>(() => {
     try {
@@ -1175,6 +1232,9 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useCollectionSync('savings_transactions', savingsTransactions, setSavingsTransactions, syncOn);
   useCollectionSync('investments', investments, setInvestments, syncOn);
   useCollectionSync('investment_transactions', investmentTransactions, setInvestmentTransactions, syncOn);
+  useCollectionSync('money_contacts', moneyContacts, setMoneyContacts, syncOn);
+  useCollectionSync('money_lent', moneyLentRecords, setMoneyLentRecords, syncOn);
+  useCollectionSync('money_lent_repayments', moneyLentRepayments, setMoneyLentRepayments, syncOn);
 
   const { saveNow: saveAdminSettingsNow } = useAdminSettingsSync(adminSettings, setAdminSettings, syncOn);
   useDocSync('price_code_mapping', activePriceCodeMapping, setActivePriceCodeMapping, syncOn);
@@ -1341,6 +1401,30 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Failed to save investment transactions to localStorage', e);
     }
   }, [investmentTransactions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}_money_contacts`, JSON.stringify(moneyContacts));
+    } catch (e) {
+      console.warn('Failed to save money contacts to localStorage', e);
+    }
+  }, [moneyContacts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}_money_lent`, JSON.stringify(moneyLentRecords));
+    } catch (e) {
+      console.warn('Failed to save money lent records to localStorage', e);
+    }
+  }, [moneyLentRecords]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}_money_lent_repayments`, JSON.stringify(moneyLentRepayments));
+    } catch (e) {
+      console.warn('Failed to save money lent repayments to localStorage', e);
+    }
+  }, [moneyLentRepayments]);
 
   // Auto-generate pending recurring expense reminders on mount / template update (NEVER deducts Cash/Bank)
   useEffect(() => {
@@ -2772,6 +2856,85 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, transaction: res.transaction, duplicate: res.duplicate };
   };
 
+  // ==========================================
+  // CONTACTS & MONEY LENDING (MONEY GIVEN / LOAN RECEIVABLE)
+  // ==========================================
+  const addMoneyContact = (
+    contactData: Omit<MoneyContact, 'id' | 'createdAt' | 'updatedAt'>
+  ): MoneyContact => {
+    const now = new Date().toISOString();
+    const newContact: MoneyContact = {
+      ...contactData,
+      name: contactData.name.trim(),
+      phone: contactData.phone?.trim() || undefined,
+      notes: contactData.notes?.trim() || undefined,
+      id: Acc.uid('mcon'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    setMoneyContacts(prev => [newContact, ...prev]);
+    return newContact;
+  };
+
+  const updateMoneyContact = (id: string, updates: Partial<MoneyContact>) => {
+    const now = new Date().toISOString();
+    setMoneyContacts(prev =>
+      prev.map(c => (c.id === id ? { ...c, ...updates, updatedAt: now } : c))
+    );
+  };
+
+  const deleteMoneyContact = (id: string) => {
+    setMoneyContacts(prev => prev.filter(c => c.id !== id));
+  };
+
+  const recordLoanGiven = (
+    input: Omit<MoneyLending.RecordLoanGivenInput, 'createdBy'>
+  ): { success: boolean; record?: MoneyLentRecord; duplicate?: boolean; error?: string } => {
+    try {
+      const res = MoneyLending.recordLoanGivenTx(moneyLentRecords, cashFlow, {
+        ...input,
+        createdBy: currentUserEmail || 'CRM User',
+      });
+      if (!res.duplicate) {
+        setMoneyLentRecords(res.moneyLentRecords);
+        setCashFlow(res.cashFlow);
+      }
+      return { success: true, record: res.record, duplicate: res.duplicate };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Could not record loan given.',
+      };
+    }
+  };
+
+  const recordLoanReturn = (
+    input: Omit<MoneyLending.RecordLoanReturnInput, 'createdBy'>
+  ): { success: boolean; repayment?: MoneyLentRepayment; duplicate?: boolean; error?: string } => {
+    try {
+      const res = MoneyLending.recordLoanReturnTx(
+        moneyLentRecords,
+        moneyLentRepayments,
+        cashFlow,
+        {
+          ...input,
+          createdBy: currentUserEmail || 'CRM User',
+        }
+      );
+      if (!res.duplicate) {
+        setMoneyLentRecords(res.moneyLentRecords);
+        setMoneyLentRepayments(res.moneyLentRepayments);
+        setCashFlow(res.cashFlow);
+      }
+      return { success: true, repayment: res.repayment, duplicate: res.duplicate };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Could not record loan return.',
+      };
+    }
+  };
+
   const addInvestment = (
     invData: Omit<InvestmentAccount, 'id' | 'realizedProfitLoss' | 'lastValuedAt' | 'createdAt' | 'updatedAt'>,
     initialTransferFrom?: {
@@ -3069,26 +3232,62 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     totalPayableContext?: number
   ) => {
+    const emp = employees.find(e => e.id === employeeId);
     const installmentItem = {
       id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      amount: installment.amount,
+      amount: Number(installment.amount) || 0,
       paymentDate: installment.paymentDate,
       paymentMode: installment.paymentMode,
       referenceNumber: installment.referenceNumber,
       notes: installment.notes,
-      paidBy: installment.paidBy || 'Admin',
+      paidBy: installment.paidBy || currentUserEmail || 'Admin',
     };
 
     setSalaryPayments(prev => {
+      // Live attendance calculation so worked days and gross earnings NEVER freeze on stale snapshots
+      const liveCalc = emp
+        ? AdvFin.calculateEmployeeMonthlySalary(emp, attendanceRecords, prev, salaryAdvances, month)
+        : null;
+      const liveGross = liveCalc ? liveCalc.grossEarnings : (totalPayableContext || 0);
+      const liveFullDays = liveCalc ? liveCalc.fullDays : 0;
+      const liveHalfDays = liveCalc ? liveCalc.halfDays : 0;
+      const liveAbsentDays = liveCalc ? liveCalc.absentDays : 0;
+
       const existing = prev.find(s => s.employeeId === employeeId && s.month === month);
       if (existing) {
-        const updatedPayments = [...(existing.payments || []), installmentItem];
-        const newTotalPaid = updatedPayments.reduce((sum, p) => sum + p.amount, 0);
-        const totalDue = existing.calculatedSalary + (existing.bonus || 0) - (existing.advanceDeduction || 0);
-        const newStatus: 'paid' | 'partial' | 'pending' = newTotalPaid >= totalDue ? 'paid' : (newTotalPaid > 0 ? 'partial' : 'pending');
+        // Preserve any legacy record that had netPaid without a payments array
+        const baseExistingPayments =
+          existing.payments && existing.payments.length > 0
+            ? existing.payments
+            : (Number(existing.netPaid) || 0) > 0
+              ? [{
+                  id: `legacy-${existing.id}`,
+                  amount: Number(existing.netPaid) || 0,
+                  paymentDate: existing.paymentDate || `${month}-01`,
+                  paymentMode: existing.paymentMode || 'upi',
+                  referenceNumber: existing.referenceNumber,
+                  notes: existing.notes || 'Recorded Salary Payment',
+                  paidBy: 'Admin',
+                }]
+              : [];
+        const updatedPayments = [...baseExistingPayments, installmentItem];
+        const newTotalPaid = Math.round(updatedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100) / 100;
+        const totalAdditional = liveCalc ? liveCalc.totalAdditionalEarnings : (Number(existing.bonus) || 0);
+        const totalDeductions = liveCalc ? liveCalc.totalDeductions : (Number(existing.advanceDeduction) || 0);
+        const liveNetPayable = Math.max(0, liveGross + totalAdditional - totalDeductions);
+        const newStatus: 'paid' | 'partial' | 'pending' =
+          liveNetPayable > 0 && newTotalPaid >= liveNetPayable
+            ? 'paid'
+            : newTotalPaid > 0
+              ? 'partial'
+              : 'pending';
 
         return prev.map(s => s.id === existing.id ? {
           ...s,
+          daysPresent: liveFullDays,
+          halfDays: liveHalfDays,
+          absentDays: liveAbsentDays,
+          calculatedSalary: liveGross,
           payments: updatedPayments,
           netPaid: newTotalPaid,
           status: newStatus,
@@ -3097,26 +3296,28 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           referenceNumber: installment.referenceNumber || s.referenceNumber,
         } : s);
       } else {
-        const emp = employees.find(e => e.id === employeeId);
-        const base = totalPayableContext || emp?.monthlySalary || (emp?.dailySalary ? emp.dailySalary * 26 : 18000);
-        const newStatus: 'paid' | 'partial' | 'pending' = installment.amount >= base ? 'paid' : 'partial';
+        const base = liveCalc ? liveCalc.grossEarnings : (totalPayableContext || emp?.monthlySalary || (emp?.dailySalary ? emp.dailySalary * liveFullDays : 0));
+        const newStatus: 'paid' | 'partial' | 'pending' =
+          base > 0 && installmentItem.amount >= base ? 'paid' : 'partial';
         const newRecord: SalaryPayment = {
           id: `sal-${Date.now()}`,
           employeeId,
           month,
-          baseSalary: base,
-          daysPresent: 26,
-          halfDays: 0,
-          absentDays: 0,
+          baseSalary: emp?.salaryType === 'daily' ? (emp.dailySalary || 0) : (emp?.monthlySalary || base),
+          daysPresent: liveFullDays,
+          halfDays: liveHalfDays,
+          absentDays: liveAbsentDays,
           calculatedSalary: base,
           advanceDeduction: 0,
           bonus: 0,
-          netPaid: installment.amount,
+          additionalEarnings: [],
+          deductions: [],
+          netPaid: installmentItem.amount,
           paymentDate: installment.paymentDate,
           paymentMode: installment.paymentMode,
           referenceNumber: installment.referenceNumber,
           status: newStatus,
-          notes: installment.notes || `Disbursed ₹${installment.amount}`,
+          notes: installment.notes || `Disbursed ₹${installmentItem.amount}`,
           payments: [installmentItem],
         };
         return [newRecord, ...prev];
@@ -3124,7 +3325,6 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     // Also record cashflow outflow
-    const emp = employees.find(e => e.id === employeeId);
     const resolvedAccType: PaymentAccountType = installment.accountType || (installment.paymentMode === 'cash' ? 'cash' : 'bank');
     addCashFlowEntry({
       date: installment.paymentDate,
@@ -3141,10 +3341,99 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       accountType: resolvedAccType,
       bankAccountId: resolvedAccType === 'bank' ? installment.bankAccountId : undefined,
       payeeOrCustomer: emp?.name || 'Staff',
+      contactType: 'employee',
+      contactPhone: emp?.phone,
+      employeeId,
+      paymentReason: 'Salary',
+      moneyOutTxType: 'regular_expense',
       sourceModule: 'salary',
       sourceDocId: employeeId,
       referenceNumber: installment.referenceNumber || '',
       notes: installment.notes,
+    });
+  };
+
+  // Manage approved Additional Earnings & Deductions for an employee's salary month
+  // NEVER touches or duplicates payment records or CashFlow transactions!
+  const updateSalaryAdjustments = (
+    employeeId: string,
+    month: string,
+    adjustments: {
+      additionalEarnings: SalaryAdjustmentItem[];
+      deductions: SalaryAdjustmentItem[];
+    }
+  ) => {
+    const emp = employees.find(e => e.id === employeeId);
+    const cleanAdditional = (adjustments.additionalEarnings || [])
+      .filter(item => item.reason.trim().length > 0 && Number(item.amount) > 0)
+      .map(item => ({
+        ...item,
+        reason: item.reason.trim(),
+        amount: Math.round(Number(item.amount) * 100) / 100,
+      }));
+    const cleanDeductions = (adjustments.deductions || [])
+      .filter(item => item.reason.trim().length > 0 && Number(item.amount) > 0)
+      .map(item => ({
+        ...item,
+        reason: item.reason.trim(),
+        amount: Math.round(Number(item.amount) * 100) / 100,
+      }));
+    const totalAdditional = Math.round(cleanAdditional.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+    const totalDeductions = Math.round(cleanDeductions.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+
+    setSalaryPayments(prev => {
+      const liveCalc = emp
+        ? AdvFin.calculateEmployeeMonthlySalary(emp, attendanceRecords, prev, salaryAdvances, month)
+        : null;
+      const liveGross = liveCalc ? liveCalc.grossEarnings : 0;
+      const liveNetPayable = Math.max(0, liveGross + totalAdditional - totalDeductions);
+      const totalPaidSoFar = liveCalc ? liveCalc.totalPaid : 0;
+      const newStatus: 'paid' | 'partial' | 'pending' =
+        liveNetPayable > 0 && totalPaidSoFar >= liveNetPayable
+          ? 'paid'
+          : totalPaidSoFar > 0
+            ? 'partial'
+            : 'pending';
+
+      const existing = prev.find(s => s.employeeId === employeeId && s.month === month);
+      if (existing) {
+        return prev.map(s =>
+          s.id === existing.id
+            ? {
+                ...s,
+                daysPresent: liveCalc ? liveCalc.fullDays : s.daysPresent,
+                halfDays: liveCalc ? liveCalc.halfDays : s.halfDays,
+                absentDays: liveCalc ? liveCalc.absentDays : s.absentDays,
+                calculatedSalary: liveGross,
+                additionalEarnings: cleanAdditional,
+                deductions: cleanDeductions,
+                bonus: totalAdditional,
+                advanceDeduction: totalDeductions,
+                status: newStatus,
+              }
+            : s
+        );
+      }
+      const newRecord: SalaryPayment = {
+        id: `sal-${Date.now()}`,
+        employeeId,
+        month,
+        baseSalary: emp?.salaryType === 'daily' ? (emp.dailySalary || 0) : (emp?.monthlySalary || 0),
+        daysPresent: liveCalc ? liveCalc.fullDays : 0,
+        halfDays: liveCalc ? liveCalc.halfDays : 0,
+        absentDays: liveCalc ? liveCalc.absentDays : 0,
+        calculatedSalary: liveGross,
+        additionalEarnings: cleanAdditional,
+        deductions: cleanDeductions,
+        bonus: totalAdditional,
+        advanceDeduction: totalDeductions,
+        netPaid: 0,
+        paymentDate: '',
+        paymentMode: 'upi',
+        status: newStatus,
+        payments: [],
+      };
+      return [newRecord, ...prev];
     });
   };
 
@@ -3871,6 +4160,9 @@ Please update your diagnostic notes and call status upon inspection.
       savingsTransactions,
       investments,
       investmentTransactions,
+      moneyContacts,
+      moneyLentRecords,
+      moneyLentRepayments,
       leadSources,
       vendors,
       employees,
@@ -3913,6 +4205,9 @@ Please update your diagnostic notes and call status upon inspection.
       if (parsed.savingsTransactions && Array.isArray(parsed.savingsTransactions)) setSavingsTransactions(parsed.savingsTransactions);
       if (parsed.investments && Array.isArray(parsed.investments)) setInvestments(parsed.investments);
       if (parsed.investmentTransactions && Array.isArray(parsed.investmentTransactions)) setInvestmentTransactions(parsed.investmentTransactions);
+      if (parsed.moneyContacts && Array.isArray(parsed.moneyContacts)) setMoneyContacts(parsed.moneyContacts);
+      if (parsed.moneyLentRecords && Array.isArray(parsed.moneyLentRecords)) setMoneyLentRecords(parsed.moneyLentRecords);
+      if (parsed.moneyLentRepayments && Array.isArray(parsed.moneyLentRepayments)) setMoneyLentRepayments(parsed.moneyLentRepayments);
       if (parsed.leadSources && Array.isArray(parsed.leadSources)) setLeadSources(parsed.leadSources);
       if (parsed.vendors && Array.isArray(parsed.vendors)) setVendors(parsed.vendors);
       if (parsed.employees && Array.isArray(parsed.employees)) setEmployees(parsed.employees);
@@ -4169,6 +4464,14 @@ Please update your diagnostic notes and call status upon inspection.
         updateInvestmentValuation,
         deleteInvestment,
         recordInvestmentTransaction,
+        moneyContacts,
+        moneyLentRecords,
+        moneyLentRepayments,
+        addMoneyContact,
+        updateMoneyContact,
+        deleteMoneyContact,
+        recordLoanGiven,
+        recordLoanReturn,
         addEmployee,
         updateEmployee,
         deleteEmployee,
@@ -4176,6 +4479,7 @@ Please update your diagnostic notes and call status upon inspection.
         updateAttendanceRecord,
         recordSalaryPayment,
         recordSalaryInstallment,
+        updateSalaryAdjustments,
         allocateWorkToEmployee,
         removeWorkAllocation,
         shareJobToEmployeeWhatsApp,

@@ -1161,15 +1161,265 @@ export const recordInvestmentTx = (
 // 4. STAFF SALARY MONTHLY SUMMARY & ALERTS
 // ============================================================================
 
+export interface EmployeeSalaryLedgerEntry {
+  id: string;
+  amount: number;
+  paymentDate: string;
+  paymentMode: PaymentMode;
+  referenceNumber?: string;
+  notes?: string;
+  paidBy?: string;
+  sourceSalaryId: string;
+}
+
+export interface EmployeeSalaryCalculation {
+  employee: Employee;
+  month: string;
+  salaryType: 'daily' | 'monthly';
+  dailyWage: number;
+  fullDays: number;
+  halfDays: number;
+  absentDays: number;
+  leaveDays: number;
+  effectiveDays: number;
+  grossEarnings: number;
+  additionalEarningItems: { id: string; reason: string; amount: number; date?: string; approvedBy?: string }[];
+  totalAdditionalEarnings: number;
+  deductionItems: { id: string; reason: string; amount: number; date?: string; approvedBy?: string }[];
+  totalDeductions: number;
+  netPayable: number;
+  paymentLedger: EmployeeSalaryLedgerEntry[];
+  totalPaid: number;
+  balanceDue: number;
+  excessPaid: number;
+  activeAdvanceBalance: number;
+  primarySalaryDoc?: SalaryPayment;
+  matchingSalaryDocs: SalaryPayment[];
+  status: 'paid' | 'partial' | 'pending' | 'paused' | 'excess_paid';
+}
+
+/**
+ * Pure, single-source-of-truth monthly salary calculator for an employee.
+ *
+ * Rules:
+ * 1. Daily wage employees (default): Gross Earnings = (Full Days × Daily Wage) + (Half Days × Daily Wage / 2).
+ *    NEVER freezes an outdated calculatedSalary snapshot from earlier in the month.
+ * 2. Monthly fixed employees: Gross Earnings = emp.monthlySalary (or dailyWage × 26 fallback).
+ * 3. Net Payable = MAX(0, Gross Earnings + Approved Additional Earnings - Approved Deductions).
+ *    Never deducts automatically without an explicit approved deduction record.
+ * 4. Total Paid = Sum of deduplicated individual valid payment records strictly matching (employeeId, month).
+ * 5. Balance Due = MAX(0, Net Payable - Total Paid).
+ * 6. Excess Paid / Employee Advance = MAX(0, Total Paid - Net Payable) — always surfaced separately, never hidden.
+ */
+export const calculateEmployeeMonthlySalary = (
+  emp: Employee,
+  attendanceRecords: AttendanceRecord[],
+  salaryPayments: SalaryPayment[],
+  salaryAdvances: SalaryAdvance[],
+  monthYYYYMM: string
+): EmployeeSalaryCalculation => {
+  const monthRecs = attendanceRecords.filter(
+    a => a.employeeId === emp.id && typeof a.date === 'string' && a.date.startsWith(monthYYYYMM)
+  );
+  const fullDays = monthRecs.filter(a => a.status === 'present').length;
+  const halfDays = monthRecs.filter(a => a.status === 'half_day').length;
+  const absentDays = monthRecs.filter(a => a.status === 'absent').length;
+  const leaveDays = monthRecs.filter(a => a.status === 'leave').length;
+  const effectiveDays = round2(fullDays + halfDays * 0.5);
+
+  const dailyWage = round2(Math.max(0, Number(emp.dailySalary) || 0));
+  const salaryType: 'daily' | 'monthly' = emp.salaryType === 'monthly' ? 'monthly' : 'daily';
+
+  // Live Gross Earnings calculation
+  const grossEarnings =
+    salaryType === 'monthly'
+      ? round2(Math.max(0, Number(emp.monthlySalary) || dailyWage * 26))
+      : round2(fullDays * dailyWage + halfDays * (dailyWage / 2));
+
+  // Filter salary documents strictly by employeeId AND salary month (never mix months)
+  const matchingSalaryDocs = salaryPayments.filter(
+    s => s.employeeId === emp.id && s.month === monthYYYYMM
+  );
+  const primarySalaryDoc = matchingSalaryDocs[0];
+
+  // Collect Approved Additional Earnings (itemized + legacy bonus fallback)
+  const additionalEarningItems: { id: string; reason: string; amount: number; date?: string; approvedBy?: string }[] = [];
+  const seenAddIds = new Set<string>();
+  matchingSalaryDocs.forEach(doc => {
+    const items = doc.additionalEarnings || [];
+    if (items.length > 0) {
+      items.forEach(item => {
+        const amt = round2(Math.max(0, Number(item.amount) || 0));
+        if (amt <= 0 || seenAddIds.has(item.id)) return;
+        seenAddIds.add(item.id);
+        additionalEarningItems.push({
+          id: item.id,
+          reason: item.reason?.trim() || 'Additional Earning',
+          amount: amt,
+          date: item.date,
+          approvedBy: item.approvedBy,
+        });
+      });
+    } else if ((Number(doc.bonus) || 0) > 0) {
+      const legacyId = `legacy-bonus-${doc.id}`;
+      if (!seenAddIds.has(legacyId)) {
+        seenAddIds.add(legacyId);
+        additionalEarningItems.push({
+          id: legacyId,
+          reason: 'Bonus / Incentive',
+          amount: round2(Number(doc.bonus) || 0),
+          date: doc.paymentDate,
+        });
+      }
+    }
+  });
+  const totalAdditionalEarnings = round2(
+    additionalEarningItems.reduce((sum, item) => sum + item.amount, 0)
+  );
+
+  // Collect Approved Deductions (itemized + legacy advanceDeduction fallback)
+  const deductionItems: { id: string; reason: string; amount: number; date?: string; approvedBy?: string }[] = [];
+  const seenDedIds = new Set<string>();
+  matchingSalaryDocs.forEach(doc => {
+    const items = doc.deductions || [];
+    if (items.length > 0) {
+      items.forEach(item => {
+        const amt = round2(Math.max(0, Number(item.amount) || 0));
+        if (amt <= 0 || seenDedIds.has(item.id)) return;
+        seenDedIds.add(item.id);
+        deductionItems.push({
+          id: item.id,
+          reason: item.reason?.trim() || 'Approved Deduction',
+          amount: amt,
+          date: item.date,
+          approvedBy: item.approvedBy,
+        });
+      });
+    } else if ((Number(doc.advanceDeduction) || 0) > 0) {
+      const legacyId = `legacy-ded-${doc.id}`;
+      if (!seenDedIds.has(legacyId)) {
+        seenDedIds.add(legacyId);
+        deductionItems.push({
+          id: legacyId,
+          reason: 'Advance Salary Deduction',
+          amount: round2(Number(doc.advanceDeduction) || 0),
+          date: doc.paymentDate,
+        });
+      }
+    }
+  });
+  const totalDeductions = round2(deductionItems.reduce((sum, item) => sum + item.amount, 0));
+
+  const netPayable =
+    emp.salaryStatus === 'paused'
+      ? 0
+      : round2(Math.max(0, grossEarnings + totalAdditionalEarnings - totalDeductions));
+
+  // Build deduplicated individual payment ledger directly from valid payment records for this employee & month
+  const paymentLedger: EmployeeSalaryLedgerEntry[] = [];
+  const seenPaymentIds = new Set<string>();
+
+  matchingSalaryDocs.forEach(doc => {
+    const installments = doc.payments || [];
+    if (installments.length > 0) {
+      installments.forEach((p, idx) => {
+        const amt = round2(Math.max(0, Number(p.amount) || 0));
+        if (amt <= 0) return;
+        const pid = p.id || `${doc.id}-inst-${idx}`;
+        if (seenPaymentIds.has(pid)) return;
+        seenPaymentIds.add(pid);
+        paymentLedger.push({
+          id: pid,
+          amount: amt,
+          paymentDate: p.paymentDate || doc.paymentDate || '',
+          paymentMode: p.paymentMode || doc.paymentMode || 'upi',
+          referenceNumber: p.referenceNumber,
+          notes: p.notes || 'Salary Installment',
+          paidBy: p.paidBy,
+          sourceSalaryId: doc.id,
+        });
+      });
+    } else if (doc.status === 'paid' && (Number(doc.netPaid) || 0) > 0) {
+      if (!seenPaymentIds.has(doc.id)) {
+        seenPaymentIds.add(doc.id);
+        paymentLedger.push({
+          id: doc.id,
+          amount: round2(Number(doc.netPaid) || 0),
+          paymentDate: doc.paymentDate || '',
+          paymentMode: doc.paymentMode || 'upi',
+          referenceNumber: doc.referenceNumber,
+          notes: doc.notes || 'Salary Payment',
+          sourceSalaryId: doc.id,
+        });
+      }
+    }
+  });
+
+  // Sort payment ledger chronologically (oldest first so receipt flow reads naturally)
+  paymentLedger.sort((a, b) => (a.paymentDate || '').localeCompare(b.paymentDate || ''));
+
+  const totalPaid = round2(paymentLedger.reduce((sum, p) => sum + p.amount, 0));
+  const balanceDue = emp.salaryStatus === 'paused' ? 0 : round2(Math.max(0, netPayable - totalPaid));
+  const excessPaid = emp.salaryStatus === 'paused' ? 0 : round2(Math.max(0, totalPaid - netPayable));
+
+  const activeAdvanceBalance = round2(
+    salaryAdvances
+      .filter(a => a.employeeId === emp.id && a.status === 'active')
+      .reduce((s, a) => s + Math.max(0, (a.amount || 0) - (a.repaidAmount || 0)), 0)
+  );
+
+  const status: EmployeeSalaryCalculation['status'] =
+    emp.salaryStatus === 'paused'
+      ? 'paused'
+      : excessPaid > 0.01
+        ? 'excess_paid'
+        : netPayable > 0 && balanceDue <= 0.01
+          ? 'paid'
+          : totalPaid > 0
+            ? 'partial'
+            : 'pending';
+
+  return {
+    employee: emp,
+    month: monthYYYYMM,
+    salaryType,
+    dailyWage,
+    fullDays,
+    halfDays,
+    absentDays,
+    leaveDays,
+    effectiveDays,
+    grossEarnings,
+    additionalEarningItems,
+    totalAdditionalEarnings,
+    deductionItems,
+    totalDeductions,
+    netPayable,
+    paymentLedger,
+    totalPaid,
+    balanceDue,
+    excessPaid,
+    activeAdvanceBalance,
+    primarySalaryDoc,
+    matchingSalaryDocs,
+    status,
+  };
+};
+
 export interface EmployeeMonthlySalaryRow {
   employee: Employee;
   monthlyCommitment: number;
   calculatedGross: number;
+  additionalEarnings: number;
+  deductions: number;
+  netPayable: number;
   paidThisMonth: number;
   pendingThisMonth: number;
+  excessPaid: number;
   activeAdvanceBalance: number;
   status: 'paid' | 'partial' | 'pending' | 'paused';
   paymentDay: number;
+  calculation: EmployeeSalaryCalculation;
 }
 
 export const getMonthlyStaffSalarySummary = (
@@ -1184,75 +1434,38 @@ export const getMonthlyStaffSalarySummary = (
   totalMonthlySalaryCommitment: number;
   paidThisMonth: number;
   pendingThisMonth: number;
+  totalExcessPaid: number;
   activeAdvanceBalance: number;
   rows: EmployeeMonthlySalaryRow[];
 } => {
   const activeEmps = employees.filter(e => e.status === 'active');
 
   const rows: EmployeeMonthlySalaryRow[] = activeEmps.map(emp => {
-    const monthRecs = attendanceRecords.filter(
-      a => a.employeeId === emp.id && a.date.startsWith(monthYYYYMM)
-    );
-    const presentCount = monthRecs.filter(a => a.status === 'present').length;
-    const halfDayCount = monthRecs.filter(a => a.status === 'half_day').length;
-    const effectiveDays = presentCount + halfDayCount * 0.5;
-
-    const existingSal = salaryPayments.find(
-      s => s.employeeId === emp.id && s.month === monthYYYYMM
-    );
-    const monthlyBase = round2(emp.monthlySalary || (emp.dailySalary ? emp.dailySalary * 26 : 0));
-    const attendanceGross = Math.round((emp.dailySalary || 0) * effectiveDays);
-
-    // Payable uses existing register adjustments if present, otherwise monthly salary or attendance-based gross
-    const commitment =
-      emp.salaryStatus === 'paused'
-        ? 0
-        : existingSal
-          ? round2(
-              existingSal.calculatedSalary +
-                (existingSal.bonus || 0) -
-                (existingSal.advanceDeduction || 0)
-            )
-          : monthlyBase > 0
-            ? monthlyBase
-            : attendanceGross;
-
-    const installments = existingSal?.payments || [];
-    const paidThisMonth = round2(
-      installments.length > 0
-        ? installments.reduce((sum, p) => sum + (p.amount || 0), 0)
-        : existingSal?.status === 'paid'
-          ? existingSal.netPaid || 0
-          : 0
+    const calc = calculateEmployeeMonthlySalary(
+      emp,
+      attendanceRecords,
+      salaryPayments,
+      salaryAdvances,
+      monthYYYYMM
     );
 
-    const pendingThisMonth =
-      emp.salaryStatus === 'paused' ? 0 : round2(Math.max(0, commitment - paidThisMonth));
-
-    const empAdvances = round2(
-      salaryAdvances
-        .filter(a => a.employeeId === emp.id && a.status === 'active')
-        .reduce((s, a) => s + Math.max(0, (a.amount || 0) - (a.repaidAmount || 0)), 0)
-    );
-
-    const status: EmployeeMonthlySalaryRow['status'] =
-      emp.salaryStatus === 'paused'
-        ? 'paused'
-        : commitment > 0 && pendingThisMonth <= 0.01
-          ? 'paid'
-          : paidThisMonth > 0
-            ? 'partial'
-            : 'pending';
+    const rowStatus: EmployeeMonthlySalaryRow['status'] =
+      calc.status === 'excess_paid' ? 'paid' : calc.status;
 
     return {
       employee: emp,
-      monthlyCommitment: commitment,
-      calculatedGross: attendanceGross,
-      paidThisMonth,
-      pendingThisMonth,
-      activeAdvanceBalance: empAdvances,
-      status,
+      monthlyCommitment: calc.netPayable,
+      calculatedGross: calc.grossEarnings,
+      additionalEarnings: calc.totalAdditionalEarnings,
+      deductions: calc.totalDeductions,
+      netPayable: calc.netPayable,
+      paidThisMonth: calc.totalPaid,
+      pendingThisMonth: calc.balanceDue,
+      excessPaid: calc.excessPaid,
+      activeAdvanceBalance: calc.activeAdvanceBalance,
+      status: rowStatus,
       paymentDay: emp.salaryPaymentDay || 5,
+      calculation: calc,
     };
   });
 
@@ -1262,6 +1475,7 @@ export const getMonthlyStaffSalarySummary = (
     totalMonthlySalaryCommitment: round2(rows.reduce((s, r) => s + r.monthlyCommitment, 0)),
     paidThisMonth: round2(rows.reduce((s, r) => s + r.paidThisMonth, 0)),
     pendingThisMonth: round2(rows.reduce((s, r) => s + r.pendingThisMonth, 0)),
+    totalExcessPaid: round2(rows.reduce((s, r) => s + r.excessPaid, 0)),
     activeAdvanceBalance: round2(rows.reduce((s, r) => s + r.activeAdvanceBalance, 0)),
     rows,
   };

@@ -102,6 +102,18 @@ export const DEFAULT_MONEY_FLOW_CATEGORIES: MoneyFlowCategory[] = [
   cat('mfc-loans-interest', 'Loan Interest Paid', 2, 'mfc-loans', 'expense'),
   cat('mfc-loans-charges', 'Processing & Closure Charges', 2, 'mfc-loans', 'expense'),
 
+  // Personal Transfers & Lending (Receivables)
+  cat('mfc-lending', 'Loan Given / Money Lent', 1, null, 'expense'),
+  cat('mfc-lending-friend', 'Friend Loan Given', 2, 'mfc-lending', 'expense'),
+  cat('mfc-lending-relative', 'Relative Loan Given', 2, 'mfc-lending', 'expense'),
+  cat('mfc-lending-personal', 'Personal Loan Given', 2, 'mfc-lending', 'expense'),
+  cat('mfc-personal', 'Personal & Family Transfers', 1, null, 'expense'),
+  cat('mfc-personal-transfer', 'Personal Transfer', 2, 'mfc-personal', 'expense'),
+  cat('mfc-personal-family', 'Family Expenses', 2, 'mfc-personal', 'expense'),
+  cat('mfc-lending-return', 'Loan Return Received', 1, null, 'income'),
+  cat('mfc-lending-return-principal', 'Loan Principal Returned', 2, 'mfc-lending-return', 'income'),
+  cat('mfc-lending-return-interest', 'Loan Interest Income', 2, 'mfc-lending-return', 'income'),
+
   // Other / Misc
   cat('mfc-other-in', 'Other Income', 1, null, 'income'),
   cat('mfc-other-out', 'Other Expenses', 1, null, 'expense'),
@@ -113,7 +125,11 @@ export const ensureDefaultCategories = (existing: MoneyFlowCategory[]): MoneyFlo
   }
   const existingIds = new Set(existing.map(c => c.id));
   const missingCore = DEFAULT_MONEY_FLOW_CATEGORIES.filter(
-    c => c.id.startsWith('mfc-loans') && !existingIds.has(c.id)
+    c =>
+      (c.id.startsWith('mfc-loans') ||
+        c.id.startsWith('mfc-lending') ||
+        c.id.startsWith('mfc-personal')) &&
+      !existingIds.has(c.id)
   );
   if (missingCore.length === 0) return existing;
   return [...existing, ...missingCore.map(c => ({ ...c }))];
@@ -121,14 +137,17 @@ export const ensureDefaultCategories = (existing: MoneyFlowCategory[]): MoneyFlo
 
 /**
  * Operating Expense vs Liability/Asset Transfer classifier.
- * - Transfers, Loan Principal repayments, Savings transfers, and Investment deposits
- *   deduct Cash/Bank balances cleanly, but MUST NOT inflate Business Operating Expenses.
+ * - Transfers, Loan Principal repayments, Loans Given (Receivables), Personal Transfers,
+ *   Savings transfers, and Investment deposits deduct Cash/Bank balances cleanly,
+ *   but MUST NOT inflate Business Operating Expenses.
  * - Loan Interest & Charges ARE operating expenses.
  */
 export const isOperatingExpenseEntry = (e: CashFlowEntry): boolean => {
   if (!e || e.isReversed || e.isTransfer || e.type !== 'expense') return false;
   if (
     e.accountingNature === 'loan_principal' ||
+    e.accountingNature === 'loan_given' ||
+    e.accountingNature === 'personal_transfer' ||
     e.accountingNature === 'savings_transfer' ||
     e.accountingNature === 'investment_transfer' ||
     e.accountingNature === 'transfer'
@@ -140,13 +159,16 @@ export const isOperatingExpenseEntry = (e: CashFlowEntry): boolean => {
 
 /**
  * Operating Income classifier.
- * - Transfers, Loan disbursements, Savings withdrawals, and Investment capital returns
- *   increase Cash/Bank balances cleanly, but MUST NOT inflate Business Operating Income.
+ * - Transfers, Loan disbursements, Returned Loan Principal, Savings withdrawals,
+ *   and Investment capital returns increase Cash/Bank balances cleanly,
+ *   but MUST NOT inflate Business Operating Income.
+ * - Loan Interest Received (`loan_return_interest`) IS counted as income.
  */
 export const isOperatingIncomeEntry = (e: CashFlowEntry): boolean => {
   if (!e || e.isReversed || e.isTransfer || e.type !== 'income') return false;
   if (
     e.accountingNature === 'loan_disbursement' ||
+    e.accountingNature === 'loan_return_principal' ||
     e.accountingNature === 'savings_transfer' ||
     e.accountingNature === 'investment_return' ||
     e.accountingNature === 'transfer'

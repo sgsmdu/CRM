@@ -46,7 +46,9 @@ import {
   Bell,
   AlertTriangle,
   FileBarChart2,
-  Briefcase
+  Briefcase,
+  Users,
+  HandCoins
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import {
@@ -60,6 +62,9 @@ import {
   PaymentAccountType,
   PaymentModeChoice,
   FinancialAlertSeverity,
+  ContactType,
+  LendingInterestType,
+  MoneyOutTxType,
 } from '../types';
 import { todayLocal, round2, amountDue } from '../utils/accounting';
 import {
@@ -81,6 +86,17 @@ import {
   buildFinancialAlerts,
   computeCompleteFinancialDashboard,
 } from '../utils/advancedFinance';
+import {
+  buildUnifiedContacts,
+  classifyMoneyOutEntry,
+  CONTACT_TYPE_LABELS,
+  DEFAULT_MONEY_OUT_REASONS,
+  filterMoneyOutEntries,
+  inferMoneyOutTxTypeFromReason,
+  LOAN_GIVEN_REASONS,
+  MONEY_OUT_TX_TYPE_LABELS,
+  PERSONAL_TRANSFER_REASONS,
+} from '../utils/moneyLending';
 import { PaymentAccountSelector } from './PaymentAccountSelector';
 import { MoneyFlowCategoryPicker } from './MoneyFlowCategoryPicker';
 import { WhatsAppPendingModal } from './WhatsAppPendingModal';
@@ -90,6 +106,7 @@ import { EmiCalendarTab } from './finance/EmiCalendarTab';
 import { RecurringExpensesTab } from './finance/RecurringExpensesTab';
 import { SavingsInvestmentsTab } from './finance/SavingsInvestmentsTab';
 import { MonthlyFinancialReportTab } from './finance/MonthlyFinancialReportTab';
+import { ContactsLendingTab } from './finance/ContactsLendingTab';
 
 export type MoneyFlowSubPage = 
   | 'dashboard' 
@@ -97,6 +114,7 @@ export type MoneyFlowSubPage =
   | 'banks' 
   | 'in' 
   | 'out' 
+  | 'contacts_ledger'
   | 'expenses' 
   | 'transfers'
   | 'loans'
@@ -148,6 +166,10 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     salaryPayments,
     attendanceRecords,
     salaryAdvances,
+    moneyContacts,
+    addMoneyContact,
+    moneyLentRecords,
+    recordLoanGiven,
     canDelete,
     theme
   } = useSgs();
@@ -229,6 +251,57 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
   const [outNotes, setOutNotes] = useState('');
   const [outAttachment, setOutAttachment] = useState<string>('');
   const [outFormError, setOutFormError] = useState<string | null>(null);
+
+  // Enhanced Money Out Contact Selection, Payment Reason & Loan Given Fields
+  const [outTxMode, setOutTxMode] = useState<'payment' | 'loan_given'>('payment');
+  const [outContactSource, setOutContactSource] = useState<'direct' | 'existing' | 'new_contact'>('direct');
+  const [outSelectedContactId, setOutSelectedContactId] = useState<string>('');
+  const [outNewContactName, setOutNewContactName] = useState<string>('');
+  const [outNewContactPhone, setOutNewContactPhone] = useState<string>('');
+  const [outContactType, setOutContactType] = useState<ContactType>('other');
+  const [outPaymentReason, setOutPaymentReason] = useState<string>('Purchase');
+  const [outCustomReasonInput, setOutCustomReasonInput] = useState<string>('');
+  const [isAddingCustomReason, setIsAddingCustomReason] = useState<boolean>(false);
+  const [outRefundInvoiceId, setOutRefundInvoiceId] = useState<string>('');
+  const [outLoanExpectedReturn, setOutLoanExpectedReturn] = useState<string>('');
+  const [outLoanInterestType, setOutLoanInterestType] = useState<LendingInterestType>('none');
+  const [outLoanInterestRate, setOutLoanInterestRate] = useState<string>('');
+  const [outLoanInterestAmt, setOutLoanInterestAmt] = useState<string>('');
+
+  // Money Out Register Filters & Separated Report Category
+  const [outFilterTxType, setOutFilterTxType] = useState<'all' | MoneyOutTxType>('all');
+  const [outFilterContactType, setOutFilterContactType] = useState<'all' | ContactType>('all');
+  const [outFilterReason, setOutFilterReason] = useState<string>('all');
+  const [outFilterMode, setOutFilterMode] = useState<string>('all');
+  const [outFilterAccount, setOutFilterAccount] = useState<string>('all');
+
+  const unifiedContacts = useMemo(
+    () => buildUnifiedContacts({ customers, vendors, employees, moneyContacts }),
+    [customers, vendors, employees, moneyContacts]
+  );
+
+  const allMoneyOutReasons = useMemo(() => {
+    const custom = adminSettings.customMoneyOutReasons || [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const r of [...DEFAULT_MONEY_OUT_REASONS, ...custom]) {
+      const clean = r.trim();
+      if (!clean || seen.has(clean.toLowerCase())) continue;
+      seen.add(clean.toLowerCase());
+      list.push(clean);
+    }
+    return list;
+  }, [adminSettings.customMoneyOutReasons]);
+
+  const activeLoansGivenCount = useMemo(
+    () => moneyLentRecords.filter(l => l.status !== 'settled' && l.outstandingBalance > 0).length,
+    [moneyLentRecords]
+  );
+
+  const totalLoanReceivable = useMemo(
+    () => moneyLentRecords.reduce((s, l) => s + (Number(l.outstandingBalance) || 0), 0),
+    [moneyLentRecords]
+  );
 
   // Category Management Page State
   const [catTypeFilter, setCatTypeFilter] = useState<'all' | 'expense' | 'income'>('all');
@@ -814,13 +887,19 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     showToast(`Recorded ₹${numAmt.toLocaleString('en-IN')} Money In successfully!`);
   };
 
-  // 2. Submit Money Out / Expense (with 3-level Category & Cash/Bank/UPI/Other Account validation)
+  // 2. Submit Money Out / Expense / Personal Transfer / Loan Given
   const handleSaveMoneyOut = (e: React.FormEvent) => {
     e.preventDefault();
     setOutFormError(null);
     const numAmt = Number(outAmount);
     if (!numAmt || numAmt <= 0) {
-      setOutFormError('Please enter a valid expense amount greater than ₹0.');
+      setOutFormError('Please enter a valid payment amount greater than ₹0.');
+      return;
+    }
+
+    const reasonClean = outPaymentReason.trim();
+    if (!reasonClean) {
+      setOutFormError('Please select a Payment Reason.');
       return;
     }
 
@@ -837,15 +916,97 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       return;
     }
 
-    let vendorName = outPayeeName.trim();
-    if (outVendorId) {
-      const v = vendors.find(ven => ven.id === outVendorId);
-      if (v) vendorName = v.name;
+    // Resolve Contact / Recipient without forcing Vendor registration
+    let resolvedContactId: string | undefined;
+    let resolvedPayeeName = outPayeeName.trim();
+    let resolvedPhone: string | undefined;
+    let resolvedContactType: ContactType = outContactType;
+    let resolvedVendorId: string | undefined = outVendorId || undefined;
+    let resolvedCustomerId: string | undefined;
+    let resolvedEmployeeId: string | undefined;
+
+    if (outContactSource === 'existing') {
+      const found = unifiedContacts.find(c => c.id === outSelectedContactId);
+      if (found) {
+        resolvedContactId = found.id;
+        resolvedPayeeName = found.name;
+        resolvedPhone = found.phone;
+        resolvedContactType = found.contactType;
+        if (found.source === 'vendor') resolvedVendorId = found.id;
+        if (found.source === 'customer') resolvedCustomerId = found.id;
+        if (found.source === 'employee') resolvedEmployeeId = found.id;
+      }
+    } else if (outContactSource === 'new_contact') {
+      if (!outNewContactName.trim()) {
+        setOutFormError('Please enter the new contact name.');
+        return;
+      }
+      const created = addMoneyContact({
+        name: outNewContactName.trim(),
+        phone: outNewContactPhone.trim() || undefined,
+        contactType: outContactType,
+      });
+      resolvedContactId = created.id;
+      resolvedPayeeName = created.name;
+      resolvedPhone = created.phone;
+      resolvedContactType = created.contactType;
+    } else {
+      // Direct one-time payee name
+      if (outVendorId) {
+        const v = vendors.find(ven => ven.id === outVendorId);
+        if (v) {
+          resolvedPayeeName = v.name;
+          resolvedContactType = 'vendor';
+          resolvedContactId = v.id;
+          resolvedPhone = v.phone;
+        }
+      }
     }
 
     const effectiveMode = mapChoiceToPaymentMode(outModeChoice);
+    const isLoanMode = outTxMode === 'loan_given' || LOAN_GIVEN_REASONS.has(reasonClean);
 
-    if (outBillId) {
+    // Branch A: Loan Given / Money Lent -> Loan Receivable (excluded from operating expenses)
+    if (isLoanMode) {
+      if (!resolvedPayeeName) {
+        setOutFormError('Please select a contact or enter the person name receiving the loan.');
+        return;
+      }
+      const res = recordLoanGiven({
+        contactId: resolvedContactId,
+        personName: resolvedPayeeName,
+        mobileNumber: resolvedPhone,
+        contactType: resolvedContactType === 'other' && reasonClean.toLowerCase().includes('friend')
+          ? 'friend'
+          : resolvedContactType === 'other' && reasonClean.toLowerCase().includes('relative')
+          ? 'relative'
+          : resolvedContactType,
+        amountGiven: numAmt,
+        dateGiven: outDate,
+        expectedReturnDate: outLoanExpectedReturn || undefined,
+        interestType: outLoanInterestType,
+        interestRateOrAmount:
+          outLoanInterestType === 'interest' && outLoanInterestRate
+            ? Number(outLoanInterestRate)
+            : outLoanInterestType === 'manual' && outLoanInterestAmt
+            ? Number(outLoanInterestAmt)
+            : undefined,
+        paymentMode: effectiveMode,
+        paymentModeChoice: outModeChoice,
+        accountType: accCheck.resolvedAccountType,
+        bankAccountId: accCheck.resolvedBankAccountId,
+        bankAccountName: accCheck.resolvedBankName,
+        transactionRef: outRefNumber.trim() || undefined,
+        reason: reasonClean,
+        notes: [outDesc.trim(), outNotes.trim()].filter(Boolean).join(' · ') || undefined,
+        attachmentUrl: outAttachment || undefined,
+      });
+      if (!res.success) {
+        setOutFormError(res.error || 'Could not record loan given.');
+        return;
+      }
+    } else if (outBillId) {
+      // Branch B: Linked Pending Vendor Bill (preserves exact existing vendor bill sync)
       const res = recordVendorBillPayment({
         vendorBillId: outBillId,
         amount: numAmt,
@@ -863,20 +1024,27 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
         return;
       }
     } else {
+      // Branch C: Standard Money Out / Personal Transfer / Customer Refund / Employee Advance / Expense
       const sourceBank = bankAccounts.find(b => b.id === accCheck.resolvedBankAccountId);
+      const txType = inferMoneyOutTxTypeFromReason(reasonClean);
+      const isPersonal = txType === 'personal_transfer' || PERSONAL_TRANSFER_REASONS.has(reasonClean);
+      const refundInv = outRefundInvoiceId ? invoices.find(inv => inv.id === outRefundInvoiceId) : undefined;
+      if (refundInv && !resolvedCustomerId) resolvedCustomerId = refundInv.customerId;
+      if (refundInv && !resolvedPayeeName) resolvedPayeeName = refundInv.customerName;
+
       let autoDesc = outDesc.trim();
       if (!autoDesc) {
-        autoDesc = vendorName
-          ? `Payment to ${vendorName} for ${outCategory || 'Expense'}`
-          : `${outCategory || 'Expense'} paid from ${accCheck.resolvedAccountType === 'cash' ? 'Cash Account' : (sourceBank?.bankName || 'Bank')}`;
+        autoDesc = resolvedPayeeName
+          ? `${reasonClean} — ${resolvedPayeeName}${refundInv ? ` (Inv #${refundInv.invoiceNumber})` : ''}`
+          : `${reasonClean} paid from ${accCheck.resolvedAccountType === 'cash' ? 'Cash Account' : (sourceBank?.bankName || 'Bank')}`;
       }
 
       addCashFlowEntry({
         date: outDate,
         type: 'expense',
-        category: outCategory || 'Office Expenses',
-        categoryId: outCatId || undefined,
-        categoryName: outCategory || 'Office Expenses',
+        category: isPersonal ? 'Personal & Family Transfers' : (outCategory || reasonClean || 'Office Expenses'),
+        categoryId: isPersonal ? 'mfc-personal-transfer' : (outCatId || undefined),
+        categoryName: isPersonal ? 'Personal & Family Transfers' : (outCategory || reasonClean || 'Office Expenses'),
         subcategory: outSubName || undefined,
         subcategoryId: outSubId || undefined,
         secondSubcategory: outThirdName || undefined,
@@ -884,11 +1052,22 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
         description: autoDesc,
         amount: numAmt,
         paymentMode: effectiveMode,
+        paymentModeChoice: outModeChoice,
         accountType: accCheck.resolvedAccountType,
         bankAccountId: accCheck.resolvedBankAccountId,
         referenceNumber: outRefNumber.trim() || undefined,
-        vendorId: outVendorId || undefined,
-        payeeOrCustomer: vendorName || undefined,
+        vendorId: resolvedVendorId,
+        customerId: resolvedCustomerId,
+        invoiceId: refundInv?.id,
+        invoiceNumber: refundInv?.invoiceNumber,
+        employeeId: resolvedEmployeeId,
+        contactId: resolvedContactId,
+        contactType: resolvedContactType,
+        contactPhone: resolvedPhone,
+        payeeOrCustomer: resolvedPayeeName || undefined,
+        paymentReason: reasonClean,
+        moneyOutTxType: txType,
+        accountingNature: isPersonal ? 'personal_transfer' : 'operating',
         notes: outNotes.trim() || undefined,
         attachmentUrl: outAttachment || undefined,
         createdAt: new Date().toISOString(),
@@ -904,8 +1083,21 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     setOutVendorId('');
     setOutBillId('');
     setOutPayeeName('');
+    setOutSelectedContactId('');
+    setOutNewContactName('');
+    setOutNewContactPhone('');
+    setOutRefundInvoiceId('');
+    setOutLoanExpectedReturn('');
+    setOutLoanInterestType('none');
+    setOutLoanInterestRate('');
+    setOutLoanInterestAmt('');
     setOutAttachment('');
-    showToast(`Recorded ₹${numAmt.toLocaleString('en-IN')} Money Out successfully!`);
+    setOutTxMode('payment');
+    showToast(
+      isLoanMode
+        ? `Recorded ₹${numAmt.toLocaleString('en-IN')} Loan Given to ${resolvedPayeeName} (Loan Receivable)!`
+        : `Recorded ₹${numAmt.toLocaleString('en-IN')} Money Out (${reasonClean}) successfully!`
+    );
   };
 
   // 3. Submit Internal Transfer
@@ -1125,6 +1317,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
           { id: 'banks', label: 'Bank Accounts', icon: Landmark, count: bankAccounts.length },
           { id: 'in', label: 'Money In', icon: ArrowDownLeft },
           { id: 'out', label: 'Money Out', icon: ArrowUpRight },
+          { id: 'contacts_ledger', label: 'Contacts & Ledger', icon: Users, count: activeLoansGivenCount > 0 ? activeLoansGivenCount : undefined },
           { id: 'expenses', label: 'Expenses', icon: Receipt },
           { id: 'transfers', label: 'Transfers', icon: ArrowLeftRight },
           { id: 'loans', label: 'Loans & Gold', icon: ShieldCheck, count: loans.filter(l => l.status === 'active').length },
@@ -1358,6 +1551,26 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
               </div>
               <p className="mt-1 text-[11px] text-slate-500">Receivables owed by clients</p>
             </div>
+
+            {/* Loan Receivable (Money Lent to Friends / Relatives) */}
+            <button
+              type="button"
+              onClick={() => setActiveSubPage('contacts_ledger')}
+              className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                isDark ? 'bg-slate-900 border-slate-800 hover:border-sky-700' : 'bg-white border-slate-200 hover:border-sky-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs text-sky-500 font-semibold">
+                <span>Loan Receivable (Lent)</span>
+                <HandCoins className="w-3.5 h-3.5" />
+              </div>
+              <div className="mt-2 text-xl font-bold font-mono text-sky-600 dark:text-sky-400">
+                ₹{totalLoanReceivable.toLocaleString('en-IN')}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {activeLoansGivenCount} active loan{activeLoansGivenCount === 1 ? '' : 's'} · View Ledger →
+              </p>
+            </button>
 
             {/* Vendor Payment Pending */}
             <div className={`p-4 rounded-xl border ${
@@ -1754,7 +1967,23 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                           {entry.date}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {entry.accountingNature === 'loan_principal' ? (
+                          {entry.accountingNature === 'loan_given' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                              <HandCoins className="w-3 h-3" /> Loan Given
+                            </span>
+                          ) : entry.accountingNature === 'loan_return_principal' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                              <ArrowDownLeft className="w-3 h-3" /> Loan Return
+                            </span>
+                          ) : entry.accountingNature === 'loan_return_interest' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
+                              <Sparkles className="w-3 h-3" /> Loan Interest
+                            </span>
+                          ) : entry.accountingNature === 'personal_transfer' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300">
+                              <Users className="w-3 h-3" /> Personal
+                            </span>
+                          ) : entry.accountingNature === 'loan_principal' ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                               <ShieldCheck className="w-3 h-3" /> Loan Principal
                             </span>
@@ -2362,135 +2591,316 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       )}
 
       {/* ========================================================================= */}
-      {/* 5. MONEY OUT */}
+      {/* 5. MONEY OUT (Flexible Pay to Any Contact, Personal Transfers & Lending) */}
       {/* ========================================================================= */}
-      {activeSubPage === 'out' && (
-        <div className="space-y-3 sm:space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
-                <ArrowUpRight className="w-5 h-5 text-rose-500" />
-                <span>Money Out Register</span>
-              </h2>
-              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Record vendor bills settlement, stock purchases, salary payouts, shop rent & utilities
-              </p>
-            </div>
+      {activeSubPage === 'out' && (() => {
+        const allOutEntries = cashFlow.filter(e => !e.isReversed && e.type === 'expense' && !e.isTransfer);
+        const dateBoundedOut = allOutEntries.filter(e => isDateInRange(e.date));
+        const bucketTotals: Record<MoneyOutTxType, number> = {
+          vendor_payment: 0,
+          loan_given: 0,
+          employee_advance: 0,
+          personal_transfer: 0,
+          customer_refund: 0,
+          regular_expense: 0,
+          other_payment: 0,
+        };
+        for (const e of dateBoundedOut) {
+          const k = classifyMoneyOutEntry(e);
+          bucketTotals[k] = (bucketTotals[k] || 0) + (Number(e.amount) || 0);
+        }
 
-            <button
-              type="button"
-              onClick={() => {
-                setOutFormError(null);
-                setIsMoneyOutModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-all shadow-sm cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> + Record Money Out
-            </button>
-          </div>
+        const { entries: filteredOutRows } = filterMoneyOutEntries(
+          dateBoundedOut,
+          {
+            search: searchTerm,
+            contactType: outFilterContactType,
+            paymentReason: outFilterReason,
+            paymentMode: outFilterMode,
+            accountFilter: outFilterAccount,
+            txType: outFilterTxType,
+          },
+          bankAccounts
+        );
+        const filteredOutSum = filteredOutRows.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-          {/* Quick Metrics */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className={`p-4 rounded-xl border ${
-              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-            }`}>
-              <span className="text-xs text-slate-500 font-semibold uppercase">Total Money Out (All-Time)</span>
-              <div className="mt-2 text-2xl font-bold font-mono text-rose-600">
-                ₹{cashFlow
-                  .filter(e => !e.isReversed && e.type === 'expense' && !e.isTransfer)
-                  .reduce((acc, it) => acc + (Number(it.amount) || 0), 0)
-                  .toLocaleString('en-IN')}
+        return (
+          <div className="space-y-3 sm:space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
+                  <ArrowUpRight className="w-5 h-5 text-rose-500" />
+                  <span>Money Out Register & Separated Reports</span>
+                </h2>
+                <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Pay vendors, customers, employees, friends, relatives or any contact — loans given & personal transfers are kept separate from business expenses
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutFormError(null);
+                    setOutTxMode('payment');
+                    setOutPaymentReason('Purchase');
+                    setIsMoneyOutModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-all shadow-sm cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> + Record Money Out
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOutFormError(null);
+                    setOutTxMode('loan_given');
+                    setOutPaymentReason('Friend Loan Given');
+                    setOutContactType('friend');
+                    setIsMoneyOutModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-all shadow-sm cursor-pointer"
+                >
+                  <HandCoins className="w-4 h-4" /> + Give Loan / Lend
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubPage('contacts_ledger')}
+                  className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border cursor-pointer ${
+                    isDark
+                      ? 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5 text-sky-500" /> Contacts & Loan Returns
+                </button>
               </div>
             </div>
-            <div className={`p-4 rounded-xl border ${
+
+            {/* Separated Money Out Report Cards (click any card to filter) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              {[
+                { id: 'all', label: 'All Money Out', amt: dateBoundedOut.reduce((s, e) => s + (Number(e.amount) || 0), 0), color: 'text-rose-600' },
+                { id: 'vendor_payment', label: 'Vendor Payments', amt: bucketTotals.vendor_payment, color: 'text-amber-600' },
+                { id: 'loan_given', label: 'Loans Given (Receivable)', amt: bucketTotals.loan_given, color: 'text-sky-600 dark:text-sky-400' },
+                { id: 'employee_advance', label: 'Staff Advances', amt: bucketTotals.employee_advance, color: 'text-purple-600' },
+                { id: 'personal_transfer', label: 'Personal Transfers', amt: bucketTotals.personal_transfer, color: 'text-indigo-600 dark:text-indigo-400' },
+                { id: 'regular_expense', label: 'Regular Expenses', amt: bucketTotals.regular_expense, color: 'text-emerald-600' },
+                { id: 'other_payment', label: 'Refunds & Other', amt: bucketTotals.other_payment + bucketTotals.customer_refund, color: 'text-slate-600 dark:text-slate-300' },
+              ].map((card) => {
+                const selected = outFilterTxType === card.id;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => setOutFilterTxType(card.id as 'all' | MoneyOutTxType)}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      selected
+                        ? 'border-blue-500 ring-1 ring-blue-500/40 bg-blue-500/5'
+                        : isDark
+                        ? 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block truncate">{card.label}</span>
+                    <div className={`mt-1 text-base font-bold font-mono ${card.color}`}>
+                      ₹{card.amt.toLocaleString('en-IN')}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Comprehensive Filter Bar */}
+            <div className={`p-3 rounded-xl border space-y-2.5 ${
               isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
             }`}>
-              <span className="text-xs text-slate-500 font-semibold uppercase">Paid Out Today</span>
-              <div className="mt-2 text-2xl font-bold font-mono text-rose-600">
-                ₹{todayMoneyOut.toLocaleString('en-IN')}
-              </div>
-            </div>
-            <div className={`p-4 rounded-xl border ${
-              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-            }`}>
-              <span className="text-xs text-slate-500 font-semibold uppercase">Paid Out This Month</span>
-              <div className="mt-2 text-2xl font-bold font-mono text-rose-600">
-                ₹{thisMonthExpenses.toLocaleString('en-IN')}
-              </div>
-            </div>
-          </div>
-
-          {/* Filter Bar */}
-          <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-          }`}>
-            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-              <Search className="w-3.5 h-3.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search by vendor, bill #, 3-level category, account..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className={`w-full text-xs bg-transparent border-0 focus:outline-none ${
-                  isDark ? 'text-slate-200' : 'text-slate-800'
-                }`}
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <select
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value as any)}
-                className={`px-3 py-1.5 text-xs rounded-lg border font-medium ${
-                  isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
-                }`}
-              >
-                <option value="all">All Dates</option>
-                <option value="today">Today</option>
-                <option value="this_week">This Week</option>
-                <option value="this_month">This Month</option>
-                <option value="custom">Custom Date Range</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Table */}
-          <div className={`rounded-2xl border overflow-hidden ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-          }`}>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className={`uppercase text-[10px] font-bold tracking-wider ${
-                  isDark ? 'bg-slate-950/60 text-slate-400 border-b border-slate-800' : 'bg-slate-50 text-slate-600 border-b border-slate-200'
+              <div className="flex flex-wrap items-center gap-2">
+                <div className={`flex items-center gap-2 flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border ${
+                  isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'
                 }`}>
-                  <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Vendor / Payee</th>
-                    <th className="py-3 px-4">Category (3-Level)</th>
-                    <th className="py-3 px-4">Account & Mode</th>
-                    <th className="py-3 px-4">Ref Number</th>
-                    <th className="py-3 px-4 text-right">Amount</th>
-                    <th className="py-3 px-4 text-center">Action</th>
-                  </tr>
-                </thead>
-                <tbody className={`divide-y font-sans ${isDark ? 'divide-slate-800/80' : 'divide-slate-100'}`}>
-                  {filteredTransactions
-                    .filter(t => t.type === 'expense' && !t.isTransfer)
-                    .map(entry => {
+                  <Search className="w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search paid to, mobile, reason, ref #, notes..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className={`w-full text-xs bg-transparent border-0 focus:outline-none ${
+                      isDark ? 'text-slate-200' : 'text-slate-800'
+                    }`}
+                  />
+                </div>
+
+                <select
+                  value={outFilterContactType}
+                  onChange={(e) => setOutFilterContactType(e.target.value as 'all' | ContactType)}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border font-medium ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <option value="all">All Contact Types</option>
+                  <option value="friend">Friend</option>
+                  <option value="relative">Relative</option>
+                  <option value="customer">Customer</option>
+                  <option value="vendor">Vendor</option>
+                  <option value="employee">Employee</option>
+                  <option value="other">Other</option>
+                </select>
+
+                <select
+                  value={outFilterReason}
+                  onChange={(e) => setOutFilterReason(e.target.value)}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border font-medium ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <option value="all">All Payment Reasons</option>
+                  {allMoneyOutReasons.map(r => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={outFilterMode}
+                  onChange={(e) => setOutFilterMode(e.target.value)}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border font-medium ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <option value="all">All Modes</option>
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="card">Card</option>
+                  <option value="cheque">Cheque</option>
+                </select>
+
+                <select
+                  value={outFilterAccount}
+                  onChange={(e) => setOutFilterAccount(e.target.value)}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border font-medium ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <option value="all">All Accounts</option>
+                  <option value="cash">Cash Account</option>
+                  {bankAccounts.map(b => (
+                    <option key={b.id} value={b.id}>{b.bankName}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value as any)}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border font-medium ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  <option value="all">All Dates</option>
+                  <option value="today">Today</option>
+                  <option value="this_week">This Week</option>
+                  <option value="this_month">This Month</option>
+                  <option value="custom">Custom Range</option>
+                </select>
+              </div>
+
+              {dateFilter === 'custom' && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-400">From:</span>
+                  <input
+                    type="date"
+                    value={customStartDate}
+                    onChange={e => setCustomStartDate(e.target.value)}
+                    className={`px-2.5 py-1 rounded-lg border font-mono ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
+                  />
+                  <span className="text-slate-400">To:</span>
+                  <input
+                    type="date"
+                    value={customEndDate}
+                    onChange={e => setCustomEndDate(e.target.value)}
+                    className={`px-2.5 py-1 rounded-lg border font-mono ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-200/50 dark:border-slate-800/70">
+                <span>
+                  Showing <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{filteredOutRows.length}</strong> payment{filteredOutRows.length === 1 ? '' : 's'} · Total:{' '}
+                  <strong className="font-mono text-rose-500">₹{filteredOutSum.toLocaleString('en-IN')}</strong>
+                </span>
+                {(outFilterTxType !== 'all' || outFilterContactType !== 'all' || outFilterReason !== 'all' || outFilterMode !== 'all' || outFilterAccount !== 'all' || searchTerm) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutFilterTxType('all');
+                      setOutFilterContactType('all');
+                      setOutFilterReason('all');
+                      setOutFilterMode('all');
+                      setOutFilterAccount('all');
+                      setSearchTerm('');
+                    }}
+                    className="text-blue-500 hover:underline font-semibold cursor-pointer"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className={`rounded-2xl border overflow-hidden ${
+              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+            }`}>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs min-w-[780px]">
+                  <thead className={`uppercase text-[10px] font-bold tracking-wider ${
+                    isDark ? 'bg-slate-950/60 text-slate-400 border-b border-slate-800' : 'bg-slate-50 text-slate-600 border-b border-slate-200'
+                  }`}>
+                    <tr>
+                      <th className="py-3 px-4">Date</th>
+                      <th className="py-3 px-4">Money Paid To</th>
+                      <th className="py-3 px-4">Reason & Type</th>
+                      <th className="py-3 px-4">Account & Mode</th>
+                      <th className="py-3 px-4">Ref Number</th>
+                      <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y font-sans ${isDark ? 'divide-slate-800/80' : 'divide-slate-100'}`}>
+                    {filteredOutRows.map(entry => {
                       const catRes = resolveCategoryNames(entry, moneyFlowCategories);
+                      const txKind = classifyMoneyOutEntry(entry);
+                      const isLoan = txKind === 'loan_given';
+                      const isPersonal = txKind === 'personal_transfer';
                       return (
                         <tr key={entry.id} className={isDark ? 'hover:bg-slate-800/30' : 'hover:bg-slate-50/70'}>
                           <td className="py-3 px-4 font-mono text-slate-500 whitespace-nowrap">{entry.date}</td>
-                          <td className="py-3 px-4 font-semibold">
-                            <p className="text-slate-800 dark:text-slate-200">{entry.description}</p>
-                            {entry.payeeOrCustomer && (
-                              <span className="text-[10px] text-purple-500">{entry.payeeOrCustomer}</span>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                {entry.payeeOrCustomer || entry.description}
+                              </span>
+                              {entry.contactType && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  {CONTACT_TYPE_LABELS[entry.contactType]}
+                                </span>
+                              )}
+                            </div>
+                            {entry.payeeOrCustomer && entry.description && entry.description !== entry.payeeOrCustomer && (
+                              <p className="text-[11px] text-slate-400 truncate max-w-xs">{entry.description}</p>
                             )}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                              {catRes.breadcrumb}
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              isLoan
+                                ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                                : isPersonal
+                                ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
+                                : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                            }`}>
+                              {entry.paymentReason || MONEY_OUT_TX_TYPE_LABELS[txKind]}
                             </span>
+                            <span className="block text-[10px] text-slate-400 mt-0.5">{catRes.breadcrumb}</span>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="text-[11px] font-medium">
@@ -2499,7 +2909,9 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                             <span className="text-[10px] text-slate-400 uppercase font-mono">{entry.paymentMode}</span>
                           </td>
                           <td className="py-3 px-4 font-mono text-slate-500 whitespace-nowrap">{entry.referenceNumber || '—'}</td>
-                          <td className="py-3 px-4 font-mono font-bold text-right text-rose-600 whitespace-nowrap">
+                          <td className={`py-3 px-4 font-mono font-bold text-right whitespace-nowrap ${
+                            isLoan ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600'
+                          }`}>
                             -₹{entry.amount.toLocaleString('en-IN')}
                           </td>
                           <td className="py-3 px-4 text-center">
@@ -2529,12 +2941,20 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                         </tr>
                       );
                     })}
-                </tbody>
-              </table>
+                    {filteredOutRows.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-slate-400 text-xs">
+                          No Money Out entries match the selected filters.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* 6. EXPENSES */}
@@ -3788,6 +4208,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       {/* ========================================================================= */}
       {/* 9-14. ADVANCED FINANCIAL MANAGEMENT TABS */}
       {/* ========================================================================= */}
+      {activeSubPage === 'contacts_ledger' && <ContactsLendingTab onShowToast={showToast} />}
       {activeSubPage === 'loans' && <LoansManagerTab onShowToast={showToast} />}
       {activeSubPage === 'emi_calendar' && <EmiCalendarTab onShowToast={showToast} />}
       {activeSubPage === 'recurring' && <RecurringExpensesTab onShowToast={showToast} />}
@@ -3968,16 +4389,26 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL 2: RECORD MONEY OUT / EXPENSE (3-Level Category & Account Selector) */}
+      {/* MODAL 2: RECORD MONEY OUT / PERSONAL TRANSFER / LOAN GIVEN                */}
       {/* ========================================================================= */}
       {(isMoneyOutModalOpen || isExpenseModalOpen) && (
         <div className="sgs-modal-backdrop">
-          <div className={`sgs-modal-sheet sm:max-w-lg block overflow-y-auto p-4 sm:p-5 space-y-3.5 ${
+          <div className={`sgs-modal-sheet sm:max-w-xl block overflow-y-auto p-4 sm:p-5 space-y-3.5 ${
             isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
           }`}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="text-base font-bold flex items-center gap-2 text-rose-600">
-                <ArrowUpRight className="w-5 h-5" /> Record Money Out / Expense
+              <h3 className={`text-base font-bold flex items-center gap-2 ${
+                outTxMode === 'loan_given' ? 'text-sky-600 dark:text-sky-400' : 'text-rose-600'
+              }`}>
+                {outTxMode === 'loan_given' ? (
+                  <>
+                    <HandCoins className="w-5 h-5" /> Record Loan Given / Money Lent
+                  </>
+                ) : (
+                  <>
+                    <ArrowUpRight className="w-5 h-5" /> Record Money Out / Payment
+                  </>
+                )}
               </h3>
               <button
                 type="button"
@@ -3991,26 +4422,258 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
               </button>
             </div>
 
-            <form onSubmit={handleSaveMoneyOut} className="space-y-4">
-              <MoneyFlowCategoryPicker
-                flowType="expense"
-                categoryId={outCatId}
-                subcategoryId={outSubId}
-                secondSubcategoryId={outThirdId}
-                onChange={(sel) => {
-                  setOutCatId(sel.categoryId);
-                  setOutCategory(sel.categoryName);
-                  setOutSubId(sel.subcategoryId);
-                  setOutSubName(sel.subcategoryName);
-                  setOutThirdId(sel.secondSubcategoryId);
-                  setOutThirdName(sel.secondSubcategoryName);
+            {/* Transaction Mode Toggle */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setOutTxMode('payment');
+                  if (LOAN_GIVEN_REASONS.has(outPaymentReason)) {
+                    setOutPaymentReason('Purchase');
+                  }
                 }}
-                isDark={isDark}
-              />
+                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                  outTxMode === 'payment'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                }`}
+              >
+                Money Out / Payment
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOutTxMode('loan_given');
+                  if (!LOAN_GIVEN_REASONS.has(outPaymentReason)) {
+                    setOutPaymentReason('Friend Loan Given');
+                  }
+                  if (outContactType === 'other') setOutContactType('friend');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                  outTxMode === 'loan_given'
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : isDark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                }`}
+              >
+                Loan Given / Money Lent
+              </button>
+            </div>
 
+            <form onSubmit={handleSaveMoneyOut} className="space-y-3.5 text-xs">
+              {/* 1. Money Paid To — Flexible Contact Selection */}
+              <div className={`p-3 rounded-xl border space-y-2.5 ${
+                isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}>
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <label className="text-[11px] font-bold text-slate-500 uppercase">Money Paid To (Any Contact)</label>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { id: 'existing', label: 'Existing Contact' },
+                      { id: 'new_contact', label: '+ New Contact' },
+                      { id: 'direct', label: 'Direct Name' },
+                    ].map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setOutContactSource(opt.id as 'direct' | 'existing' | 'new_contact')}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          outContactSource === opt.id
+                            ? 'bg-blue-600 text-white'
+                            : isDark ? 'bg-slate-900 text-slate-400 hover:text-slate-200' : 'bg-white text-slate-600 border border-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {outContactSource === 'existing' && (
+                  <select
+                    value={outSelectedContactId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setOutSelectedContactId(id);
+                      const found = unifiedContacts.find(c => c.id === id);
+                      if (found) {
+                        setOutContactType(found.contactType);
+                        setOutPayeeName(found.name);
+                        if (found.source === 'vendor') setOutVendorId(found.id);
+                        else setOutVendorId('');
+                      }
+                    }}
+                    className={`w-full rounded-xl px-3 py-2 text-xs border ${
+                      isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    <option value="">-- Select Customer, Vendor, Employee, Friend or Relative --</option>
+                    {unifiedContacts.map(c => (
+                      <option key={c.id} value={c.id}>
+                        [{CONTACT_TYPE_LABELS[c.contactType]}] {c.name}{c.phone ? ` (${c.phone})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {outContactSource === 'new_contact' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contact Name *"
+                      value={outNewContactName}
+                      onChange={(e) => setOutNewContactName(e.target.value)}
+                      className={`rounded-xl px-3 py-2 text-xs border ${
+                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <input
+                      type="tel"
+                      placeholder="Mobile (Optional)"
+                      value={outNewContactPhone}
+                      onChange={(e) => setOutNewContactPhone(e.target.value)}
+                      className={`rounded-xl px-3 py-2 text-xs font-mono border ${
+                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <select
+                      value={outContactType}
+                      onChange={(e) => setOutContactType(e.target.value as ContactType)}
+                      className={`rounded-xl px-3 py-2 text-xs border font-semibold ${
+                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    >
+                      <option value="friend">Friend</option>
+                      <option value="relative">Relative</option>
+                      <option value="customer">Customer</option>
+                      <option value="vendor">Vendor</option>
+                      <option value="employee">Employee</option>
+                      <option value="other">Other</option>
+                    </select>
+                  </div>
+                )}
+
+                {outContactSource === 'direct' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Direct one-time name (e.g. Suresh / Petrol Bunk)"
+                      value={outPayeeName}
+                      onChange={(e) => setOutPayeeName(e.target.value)}
+                      className={`sm:col-span-2 rounded-xl px-3 py-2 text-xs border ${
+                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <select
+                      value={outContactType}
+                      onChange={(e) => setOutContactType(e.target.value as ContactType)}
+                      className={`rounded-xl px-3 py-2 text-xs border ${
+                        isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    >
+                      <option value="other">Other</option>
+                      <option value="friend">Friend</option>
+                      <option value="relative">Relative</option>
+                      <option value="vendor">Vendor</option>
+                      <option value="customer">Customer</option>
+                      <option value="employee">Employee</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Mandatory Payment Reason + Custom Reason */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-500 uppercase">Payment Reason *</label>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddingCustomReason(!isAddingCustomReason)}
+                    className="text-[10px] font-bold text-blue-500 hover:underline cursor-pointer"
+                  >
+                    {isAddingCustomReason ? 'Close Custom Reason' : '+ Add Custom Reason'}
+                  </button>
+                </div>
+                <select
+                  required
+                  value={outPaymentReason}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOutPaymentReason(val);
+                    if (LOAN_GIVEN_REASONS.has(val)) {
+                      setOutTxMode('loan_given');
+                      if (val.toLowerCase().includes('friend')) setOutContactType('friend');
+                      if (val.toLowerCase().includes('relative')) setOutContactType('relative');
+                    } else if (outTxMode === 'loan_given') {
+                      setOutTxMode('payment');
+                    }
+                  }}
+                  className={`w-full rounded-xl px-3 py-2 text-xs font-semibold border ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-white' : 'bg-slate-50 border-slate-300'
+                  }`}
+                >
+                  {allMoneyOutReasons.map(r => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+
+                {isAddingCustomReason && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={outCustomReasonInput}
+                      onChange={e => setOutCustomReasonInput(e.target.value)}
+                      placeholder="Enter custom payment reason..."
+                      className={`flex-1 rounded-lg px-3 py-1.5 text-xs border ${
+                        isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = outCustomReasonInput.trim();
+                        if (!clean) return;
+                        const existing = adminSettings.customMoneyOutReasons || [];
+                        if (!allMoneyOutReasons.some(r => r.toLowerCase() === clean.toLowerCase())) {
+                          updateAdminSettings({ customMoneyOutReasons: [...existing, clean] });
+                        }
+                        setOutPaymentReason(clean);
+                        setOutCustomReasonInput('');
+                        setIsAddingCustomReason(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Save Reason
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Category Picker (for regular operating payments) */}
+              {outTxMode === 'payment' && !PERSONAL_TRANSFER_REASONS.has(outPaymentReason) && (
+                <MoneyFlowCategoryPicker
+                  flowType="expense"
+                  categoryId={outCatId}
+                  subcategoryId={outSubId}
+                  secondSubcategoryId={outThirdId}
+                  onChange={(sel) => {
+                    setOutCatId(sel.categoryId);
+                    setOutCategory(sel.categoryName);
+                    setOutSubId(sel.subcategoryId);
+                    setOutSubName(sel.subcategoryName);
+                    setOutThirdId(sel.secondSubcategoryId);
+                    setOutThirdName(sel.secondSubcategoryName);
+                  }}
+                  isDark={isDark}
+                />
+              )}
+
+              {/* Date & Amount */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Expense Date *</label>
+                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
+                    {outTxMode === 'loan_given' ? 'Date Given *' : 'Payment Date *'}
+                  </label>
                   <input
                     type="date"
                     required
@@ -4028,15 +4691,81 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                     min="0.01"
                     step="0.01"
                     required
-                    placeholder="e.g. 500"
+                    placeholder="e.g. 2000"
                     value={outAmount}
                     onChange={(e) => setOutAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                    className={`w-full rounded-xl px-3 py-2 text-sm font-mono font-bold text-rose-600 ${
-                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
-                    }`}
+                    className={`w-full rounded-xl px-3 py-2 text-sm font-mono font-bold ${
+                      outTxMode === 'loan_given' ? 'text-sky-600' : 'text-rose-600'
+                    } ${isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'}`}
                   />
                 </div>
               </div>
+
+              {/* Loan Given Extra Details */}
+              {outTxMode === 'loan_given' && (
+                <div className={`p-3 rounded-xl border space-y-2.5 ${
+                  isDark ? 'bg-sky-950/20 border-sky-900/50' : 'bg-sky-50 border-sky-200'
+                }`}>
+                  <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                    Recorded as Loan Receivable — reduces Cash/Bank balance and is EXCLUDED from operating business expenses.
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Expected Return Date (Optional)</label>
+                      <input
+                        type="date"
+                        value={outLoanExpectedReturn}
+                        onChange={e => setOutLoanExpectedReturn(e.target.value)}
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-mono border ${
+                          isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Interest Type</label>
+                      <select
+                        value={outLoanInterestType}
+                        onChange={e => setOutLoanInterestType(e.target.value as LendingInterestType)}
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-xs border ${
+                          isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        <option value="none">No Interest</option>
+                        <option value="interest">Interest (%)</option>
+                        <option value="manual">Manual Interest</option>
+                      </select>
+                    </div>
+                  </div>
+                  {outLoanInterestType !== 'none' && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {outLoanInterestType === 'interest' && (
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.1"
+                          placeholder="Interest Rate (%)"
+                          value={outLoanInterestRate}
+                          onChange={e => setOutLoanInterestRate(e.target.value)}
+                          className={`rounded-lg px-2.5 py-1.5 text-xs font-mono border ${
+                            isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'
+                          }`}
+                        />
+                      )}
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="Expected Interest (₹)"
+                        value={outLoanInterestAmt}
+                        onChange={e => setOutLoanInterestAmt(e.target.value)}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-mono border ${
+                          isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'
+                        }`}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <PaymentAccountSelector
                 paymentModeChoice={outModeChoice}
@@ -4051,22 +4780,12 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 isDark={isDark}
               />
 
-              {/* Payee / Vendor / Pending Bill */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Optional Vendor Bill Link (preserved for Vendor Payments) */}
+              {outTxMode === 'payment' && (outPaymentReason === 'Vendor Payment' || outContactType === 'vendor' || outBillId) && (
                 <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Payee / Vendor Name</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Simmakkal Electronics / Office Lunch"
-                    value={outPayeeName}
-                    onChange={(e) => setOutPayeeName(e.target.value)}
-                    className={`w-full rounded-xl px-3 py-2 text-xs ${
-                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
-                    }`}
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Link Pending Vendor Bill (Optional)</label>
+                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
+                    Link Pending Vendor Bill (Optional — syncs purchase ledger)
+                  </label>
                   <select
                     value={outBillId}
                     onChange={(e) => setOutBillId(e.target.value)}
@@ -4074,7 +4793,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                       isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
                     }`}
                   >
-                    <option value="">-- Direct Expense (No Bill Link) --</option>
+                    <option value="">-- Direct Payment (No Bill Link) --</option>
                     {vendorBills
                       .filter(b => (b.totalAmount - (b.paidAmount || 0)) > 0)
                       .map(b => (
@@ -4084,7 +4803,30 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                       ))}
                   </select>
                 </div>
-              </div>
+              )}
+
+              {/* Optional Customer Invoice Link for Customer Refunds */}
+              {outTxMode === 'payment' && outPaymentReason === 'Customer Refund' && (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
+                    Link Customer Invoice (Optional — retains invoice reference)
+                  </label>
+                  <select
+                    value={outRefundInvoiceId}
+                    onChange={(e) => setOutRefundInvoiceId(e.target.value)}
+                    className={`w-full rounded-xl px-3 py-2 text-xs ${
+                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
+                    }`}
+                  >
+                    <option value="">-- No Invoice Link --</option>
+                    {invoices.slice(0, 50).map(inv => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.invoiceNumber} — {inv.customerName} (₹{inv.grandTotal.toLocaleString('en-IN')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Receipt Image Attachment */}
               <div>
@@ -4110,7 +4852,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Description / Notes</label>
                 <input
                   type="text"
-                  placeholder="e.g. Office lunch / Petrol / Spares purchase"
+                  placeholder="e.g. Emergency help for friend / Shop rent / Spares purchase"
                   value={outDesc}
                   onChange={(e) => setOutDesc(e.target.value)}
                   className={`w-full rounded-xl px-3 py-2 text-xs ${
@@ -4139,9 +4881,13 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-sm cursor-pointer"
+                  className={`px-5 py-2 text-xs font-bold text-white rounded-xl shadow-sm cursor-pointer ${
+                    outTxMode === 'loan_given'
+                      ? 'bg-sky-600 hover:bg-sky-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
                 >
-                  Save Money Out
+                  {outTxMode === 'loan_given' ? 'Save Loan Given' : 'Save Money Out'}
                 </button>
               </div>
             </form>
