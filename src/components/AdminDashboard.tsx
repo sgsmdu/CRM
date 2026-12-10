@@ -55,6 +55,7 @@ import {
   PANDIYAN_THEMES
 } from '../utils/brandAssets';
 import { optimizeBrandImage, BrandImagePreset } from '../utils/imageOptimize';
+import { FinancialReconciliationTab } from './FinancialReconciliationTab';
 
 export const AdminDashboard: React.FC = () => {
   const { 
@@ -85,7 +86,7 @@ export const AdminDashboard: React.FC = () => {
   
   const isDark = theme === 'dark';
 
-  const [activeTab, setActiveTab] = useState<'prefill' | 'billing_themes' | 'whatsapp' | 'users' | 'profitloss' | 'backup'>('prefill');
+  const [activeTab, setActiveTab] = useState<'prefill' | 'billing_themes' | 'whatsapp' | 'users' | 'profitloss' | 'reconciliation' | 'backup'>('prefill');
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -503,6 +504,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('reconciliation')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'reconciliation'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : (isDark ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100')
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Audit &amp; Reconciliation</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('backup')}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'backup'
@@ -515,6 +528,9 @@ export const AdminDashboard: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Financial Data Audit & Reconciliation Tab */}
+      {activeTab === 'reconciliation' && <FinancialReconciliationTab />}
 
       {/* Tab 1: Prefill & Billing Defaults */}
       {activeTab === 'prefill' && (

@@ -16,6 +16,7 @@ import {
   AttendanceRecord,
   AttendanceStatus,
   SalaryPayment,
+  SalaryInstallment,
   WorkAllocation,
   SalaryAdvance,
   QuotationCategory,
@@ -61,6 +62,20 @@ import {
   toggleMoneyFlowCategoryNodeActive,
   getCustomerPendingSummaryForJob,
 } from '../utils/moneyFlow';
+import {
+  FinancialSnapshot,
+  EditCashFlowTransactionInput,
+  editCashFlowTransactionTx,
+  voidCashFlowTransactionTx,
+  editSalaryInstallmentTx,
+  voidSalaryInstallmentTx,
+} from '../utils/financialEngine';
+import {
+  ReconciliationIssue,
+  ReconciliationReport,
+  runFinancialAudit,
+  applyReconciliationFixTx,
+} from '../utils/financialReconciliation';
 import {
   syncCustomerDetailsAcrossRecords,
   applyJobCardEdit,
@@ -218,10 +233,40 @@ interface SgsContextType {
   duplicateInvoice: (id: string) => Invoice;
   deleteInvoice: (id: string) => void;
   
-  // Cash Flow & Expenses
-  addCashFlowEntry: (entry: Omit<CashFlowEntry, 'id'>) => void;
+  // Cash Flow & Expenses (Central Financial Transaction Engine)
+  addCashFlowEntry: (entry: Omit<CashFlowEntry, 'id'> & { id?: string }) => void;
   updateCashFlowEntry: (id: string, updates: Partial<CashFlowEntry>) => void;
-  deleteCashFlowEntry: (id: string) => void;
+  deleteCashFlowEntry: (id: string, reason?: string) => void;
+  editCashFlowTransaction: (
+    cashFlowId: string,
+    input: Omit<EditCashFlowTransactionInput, 'performedBy'>
+  ) => { success: boolean; message?: string; error?: string };
+  voidCashFlowTransaction: (
+    cashFlowId: string,
+    reason?: string
+  ) => { success: boolean; message?: string; error?: string };
+  editSalaryInstallment: (input: {
+    salaryPaymentId: string;
+    installmentId: string;
+    amount: number;
+    paymentDate: string;
+    paymentMode: PaymentMode;
+    accountType: PaymentAccountType;
+    bankAccountId?: string;
+    referenceNumber?: string;
+    notes?: string;
+    reason?: string;
+  }) => { success: boolean; error?: string };
+  voidSalaryInstallment: (input: {
+    salaryPaymentId: string;
+    installmentId: string;
+    reason?: string;
+  }) => { success: boolean; error?: string };
+  runFinancialReconciliationAudit: () => ReconciliationReport;
+  applyFinancialReconciliationFix: (
+    issue: ReconciliationIssue,
+    reason: string
+  ) => { success: boolean; error?: string };
 
   // Money Flow 3-Level Categories & Payment Ledger Records
   moneyFlowCategories: MoneyFlowCategory[];
@@ -2461,15 +2506,80 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveAdminSettingsNow(DEFAULT_ADMIN_SETTINGS).catch(() => {});
   };
 
+  // Central Financial Snapshot & Atomic Commit Helpers
+  const getFinancialSnapshot = (): FinancialSnapshot => ({
+    cashFlow,
+    vendorBills,
+    vendorPayments,
+    vendorPaymentAllocations,
+    invoices,
+    invoicePayments,
+    customerPaymentAllocations,
+    moneyLentRecords,
+    moneyLentRepayments,
+    salaryPayments,
+    loans,
+    loanPayments,
+    savingsAccounts,
+    savingsTransactions,
+    investments,
+    investmentTransactions,
+    bankAccounts,
+    vendors,
+    customers,
+    employees,
+  });
+
+  const commitFinancialSnapshot = (
+    next: FinancialSnapshot,
+    prev: FinancialSnapshot,
+    affectedInvoiceIds: string[] = []
+  ) => {
+    if (next.cashFlow !== prev.cashFlow) setCashFlow(next.cashFlow);
+    if (next.vendorBills !== prev.vendorBills) setVendorBills(next.vendorBills);
+    if (next.vendorPayments !== prev.vendorPayments) setVendorPayments(next.vendorPayments);
+    if (next.vendorPaymentAllocations !== prev.vendorPaymentAllocations) {
+      setVendorPaymentAllocations(next.vendorPaymentAllocations);
+    }
+    if (next.invoices !== prev.invoices) {
+      setInvoices(next.invoices);
+      affectedInvoiceIds.forEach(invId => {
+        const updated = next.invoices.find(i => i.id === invId);
+        if (updated) {
+          saveInvoiceToFirestore(updated).catch(err =>
+            console.warn('Could not persist updated invoice to Firestore:', err)
+          );
+        }
+      });
+    }
+    if (next.invoicePayments !== prev.invoicePayments) setInvoicePayments(next.invoicePayments);
+    if (next.customerPaymentAllocations !== prev.customerPaymentAllocations) {
+      setCustomerPaymentAllocations(next.customerPaymentAllocations);
+    }
+    if (next.moneyLentRecords !== prev.moneyLentRecords) setMoneyLentRecords(next.moneyLentRecords);
+    if (next.moneyLentRepayments !== prev.moneyLentRepayments) {
+      setMoneyLentRepayments(next.moneyLentRepayments);
+    }
+    if (next.salaryPayments !== prev.salaryPayments) setSalaryPayments(next.salaryPayments);
+    if (next.loans !== prev.loans) setLoans(next.loans);
+    if (next.loanPayments !== prev.loanPayments) setLoanPayments(next.loanPayments);
+    if (next.savingsAccounts !== prev.savingsAccounts) setSavingsAccounts(next.savingsAccounts);
+    if (next.savingsTransactions !== prev.savingsTransactions) setSavingsTransactions(next.savingsTransactions);
+    if (next.investments !== prev.investments) setInvestments(next.investments);
+    if (next.investmentTransactions !== prev.investmentTransactions) {
+      setInvestmentTransactions(next.investmentTransactions);
+    }
+  };
+
   // Cash Flow & Money Flow
-  const addCashFlowEntry = (entryData: Omit<CashFlowEntry, 'id'>) => {
+  const addCashFlowEntry = (entryData: Omit<CashFlowEntry, 'id'> & { id?: string }) => {
     if (entryData.uniqueSourceKey && cashFlow.some(c => !c.isReversed && c.uniqueSourceKey === entryData.uniqueSourceKey)) {
       return;
     }
     const accType: PaymentAccountType = entryData.accountType || (entryData.paymentMode === 'cash' ? 'cash' : 'bank');
     const newEntry: CashFlowEntry = {
       ...entryData,
-      id: Acc.uid('cf'),
+      id: entryData.id || Acc.uid('cf'),
       accountType: accType,
       bankAccountId: accType === 'bank' ? entryData.bankAccountId : undefined,
       createdBy: entryData.createdBy || currentUserEmail || 'CRM User',
@@ -2482,8 +2592,115 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCashFlow(prev => prev.map(entry => entry.id === id ? { ...entry, ...updates } : entry));
   };
 
-  const deleteCashFlowEntry = (id: string) => {
-    setCashFlow(prev => prev.filter(entry => entry.id !== id));
+  const voidCashFlowTransaction = (
+    cashFlowId: string,
+    reason = 'Voided by user'
+  ): { success: boolean; message?: string; error?: string } => {
+    try {
+      const prev = getFinancialSnapshot();
+      const res = voidCashFlowTransactionTx(prev, cashFlowId, {
+        reason,
+        performedBy: currentUserEmail || 'CRM User',
+      });
+      commitFinancialSnapshot(res.snapshot, prev, res.affectedInvoiceIds);
+      return { success: true, message: res.summaryMessage };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not void transaction.' };
+    }
+  };
+
+  const editCashFlowTransaction = (
+    cashFlowId: string,
+    input: Omit<EditCashFlowTransactionInput, 'performedBy'>
+  ): { success: boolean; message?: string; error?: string } => {
+    try {
+      const prev = getFinancialSnapshot();
+      const res = editCashFlowTransactionTx(prev, cashFlowId, {
+        ...input,
+        performedBy: currentUserEmail || 'CRM User',
+      });
+      commitFinancialSnapshot(res.snapshot, prev, res.affectedInvoiceIds);
+      return { success: true, message: res.summaryMessage };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not update transaction.' };
+    }
+  };
+
+  // Backward-compatible deleteCashFlowEntry now routes through the full Void / Reversal engine
+  // so Vendor Bills, Invoices, Advances, Salaries, Loans, and Cash/Bank NEVER go out of sync!
+  const deleteCashFlowEntry = (id: string, reason = 'Voided from Money Flow') => {
+    const res = voidCashFlowTransaction(id, reason);
+    if (!res.success) {
+      console.warn('voidCashFlowTransaction fallback warning:', res.error);
+    }
+  };
+
+  const editSalaryInstallment = (input: {
+    salaryPaymentId: string;
+    installmentId: string;
+    amount: number;
+    paymentDate: string;
+    paymentMode: PaymentMode;
+    accountType: PaymentAccountType;
+    bankAccountId?: string;
+    referenceNumber?: string;
+    notes?: string;
+    reason?: string;
+  }): { success: boolean; error?: string } => {
+    try {
+      const res = editSalaryInstallmentTx(salaryPayments, cashFlow, {
+        ...input,
+        performedBy: currentUserEmail || 'Admin',
+      });
+      setSalaryPayments(res.salaryPayments);
+      setCashFlow(res.cashFlow);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not update salary payment.' };
+    }
+  };
+
+  const voidSalaryInstallment = (input: {
+    salaryPaymentId: string;
+    installmentId: string;
+    reason?: string;
+  }): { success: boolean; error?: string } => {
+    try {
+      const res = voidSalaryInstallmentTx(salaryPayments, cashFlow, {
+        ...input,
+        performedBy: currentUserEmail || 'Admin',
+      });
+      setSalaryPayments(res.salaryPayments);
+      setCashFlow(res.cashFlow);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not void salary payment.' };
+    }
+  };
+
+  const runFinancialReconciliationAudit = (): ReconciliationReport => {
+    return runFinancialAudit(getFinancialSnapshot(), attendanceRecords, salaryAdvances);
+  };
+
+  const applyFinancialReconciliationFix = (
+    issue: ReconciliationIssue,
+    reason: string
+  ): { success: boolean; error?: string } => {
+    try {
+      const prev = getFinancialSnapshot();
+      const res = applyReconciliationFixTx(
+        prev,
+        issue,
+        currentUserEmail || 'Admin',
+        reason
+      );
+      commitFinancialSnapshot(res.snapshot, prev, res.affectedInvoiceIds);
+      const nextLog = [res.auditEntry, ...(adminSettingsRef.current.reconciliationAuditLog || [])].slice(0, 200);
+      updateAdminSettings({ reconciliationAuditLog: nextLog });
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not apply reconciliation fix.' };
+    }
   };
 
   // Money Flow 3-Level Category Management
@@ -3416,11 +3633,17 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     totalPayableContext?: number
   ) => {
     const emp = employees.find(e => e.id === employeeId);
-    const installmentItem = {
+    const resolvedAccType: PaymentAccountType =
+      installment.accountType || (installment.paymentMode === 'cash' ? 'cash' : 'bank');
+    const cfId = Acc.uid('cf');
+    const installmentItem: SalaryInstallment = {
       id: `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       amount: Number(installment.amount) || 0,
       paymentDate: installment.paymentDate,
       paymentMode: installment.paymentMode,
+      accountType: resolvedAccType,
+      bankAccountId: resolvedAccType === 'bank' ? installment.bankAccountId : undefined,
+      cashFlowEntryId: cfId,
       referenceNumber: installment.referenceNumber,
       notes: installment.notes,
       paidBy: installment.paidBy || currentUserEmail || 'Admin',
@@ -3454,7 +3677,8 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }]
               : [];
         const updatedPayments = [...baseExistingPayments, installmentItem];
-        const newTotalPaid = Math.round(updatedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100) / 100;
+        const activePayments = updatedPayments.filter(p => !p.isReversed);
+        const newTotalPaid = Math.round(activePayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100) / 100;
         const totalAdditional = liveCalc ? liveCalc.totalAdditionalEarnings : (Number(existing.bonus) || 0);
         const totalDeductions = liveCalc ? liveCalc.totalDeductions : (Number(existing.advanceDeduction) || 0);
         const liveNetPayable = Math.max(0, liveGross + totalAdditional - totalDeductions);
@@ -3507,9 +3731,9 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
-    // Also record cashflow outflow
-    const resolvedAccType: PaymentAccountType = installment.accountType || (installment.paymentMode === 'cash' ? 'cash' : 'bank');
+    // Also record cashflow outflow linked via cfId & paymentRecordId
     addCashFlowEntry({
+      id: cfId,
       date: installment.paymentDate,
       type: 'expense',
       category: 'Salary & Staff Wages',
@@ -3531,6 +3755,7 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       moneyOutTxType: 'regular_expense',
       sourceModule: 'salary',
       sourceDocId: employeeId,
+      paymentRecordId: installmentItem.id,
       referenceNumber: installment.referenceNumber || '',
       notes: installment.notes,
     });
@@ -4605,6 +4830,12 @@ Please update your diagnostic notes and call status upon inspection.
         addCashFlowEntry,
         updateCashFlowEntry,
         deleteCashFlowEntry,
+        editCashFlowTransaction,
+        voidCashFlowTransaction,
+        editSalaryInstallment,
+        voidSalaryInstallment,
+        runFinancialReconciliationAudit,
+        applyFinancialReconciliationFix,
         moneyFlowCategories,
         addMoneyFlowCategory,
         updateMoneyFlowCategory,

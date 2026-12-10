@@ -82,9 +82,12 @@ export interface VendorAccountSummaryMetrics {
   totalBillCount: number;
   pendingBillCount: number;
   totalPurchaseAmount: number;
+  totalAllocatedPayments: number;
   totalPaidOnBills: number;
   totalPaidOut: number;
+  billWiseOutstanding: number;
   totalOutstandingBalance: number;
+  excessCreditBalance: number;
   totalAdvancePaid: number;
   unallocatedVendorAdvance: number;
 }
@@ -352,13 +355,20 @@ export function buildVendorCompleteLedger(params: {
   );
 
   const totalPurchaseAmount = round2(billBreakdown.reduce((s, r) => s + r.billAmount, 0));
-  const totalPaidOnBills = round2(billBreakdown.reduce((s, r) => s + r.paidAmount, 0));
-  const totalOutstandingBalance = round2(billBreakdown.reduce((s, r) => s + r.balance, 0));
-  const totalPaidOut = round2(paymentRows.reduce((s, r) => s + r.amount, 0));
+  const totalAllocatedPayments = round2(billBreakdown.reduce((s, r) => s + r.paidAmount, 0));
+  const totalPaidOnBills = totalAllocatedPayments;
+  const billWiseOutstanding = round2(billBreakdown.reduce((s, r) => s + r.balance, 0));
   const unallocatedVendorAdvance = round2(advances.reduce((s, a) => s + a.availableAmount, 0));
+  const totalPaidFromRows = round2(paymentRows.reduce((s, r) => s + r.amount, 0));
+  // Total Paid = Allocated Payments + Unallocated Payments (reconciled with payment rows so legacy direct-bill paidAmounts are never undercounted)
+  const totalPaidOut = round2(Math.max(totalPaidFromRows, round2(totalAllocatedPayments + unallocatedVendorAdvance)));
+  // Net Vendor Outstanding = MAX(0, Total Purchase Amount - Total Paid)
+  const totalOutstandingBalance = round2(Math.max(0, totalPurchaseAmount - totalPaidOut));
+  // Excess credit when Total Paid exceeds Total Purchase Amount (never show negative payable!)
+  const excessCreditBalance = round2(Math.max(0, totalPaidOut - totalPurchaseAmount));
+
   const totalAdvancePaid = round2(
     allAdvanceAllocations.reduce((s, a) => {
-      // If recorded purely as advance (0 initial bills or currently has unallocated + advance-allocated)
       const advAllocated = vendorPayments
         .filter(vp => !vp.isReversed && vp.isAdvanceAllocation && vp.sourceAdvanceId === a.id)
         .reduce((sum, vp) => sum + (Number(vp.amount) || 0), 0);
@@ -372,9 +382,12 @@ export function buildVendorCompleteLedger(params: {
       totalBillCount: matchingBills.length,
       pendingBillCount: billBreakdown.filter(b => b.balance > 0.01).length,
       totalPurchaseAmount,
+      totalAllocatedPayments,
       totalPaidOnBills,
       totalPaidOut,
+      billWiseOutstanding,
       totalOutstandingBalance,
+      excessCreditBalance,
       totalAdvancePaid,
       unallocatedVendorAdvance,
     },
@@ -448,11 +461,14 @@ export function exportVendorLedgerToCsv(
   lines.push(['VENDOR ACCOUNT SUMMARY', 'Amount (INR)'].map(csvEsc).join(','));
   lines.push(['Total Purchase Bills', ledger.summary.totalBillCount].map(csvEsc).join(','));
   lines.push(['Total Purchase Amount', ledger.summary.totalPurchaseAmount].map(csvEsc).join(','));
-  lines.push(['Total Paid (Money Out)', ledger.summary.totalPaidOut].map(csvEsc).join(','));
-  lines.push(['Total Paid on Bills', ledger.summary.totalPaidOnBills].map(csvEsc).join(','));
-  lines.push(['Total Outstanding Balance', ledger.summary.totalOutstandingBalance].map(csvEsc).join(','));
-  lines.push(['Total Advance Paid', ledger.summary.totalAdvancePaid].map(csvEsc).join(','));
-  lines.push(['Unallocated Vendor Advance', ledger.summary.unallocatedVendorAdvance].map(csvEsc).join(','));
+  lines.push(['Total Allocated Payments', ledger.summary.totalAllocatedPayments].map(csvEsc).join(','));
+  lines.push(['Unallocated Payments / Vendor Advance', ledger.summary.unallocatedVendorAdvance].map(csvEsc).join(','));
+  lines.push(['Total Paid Amount (Money Out)', ledger.summary.totalPaidOut].map(csvEsc).join(','));
+  lines.push(['Net Outstanding Balance', ledger.summary.totalOutstandingBalance].map(csvEsc).join(','));
+  lines.push(['Bill-wise Unpaid Total', ledger.summary.billWiseOutstanding].map(csvEsc).join(','));
+  if (ledger.summary.excessCreditBalance > 0.01) {
+    lines.push(['Excess Vendor Credit Balance', ledger.summary.excessCreditBalance].map(csvEsc).join(','));
+  }
   lines.push('');
   lines.push(['BILL-WISE OUTSTANDING DETAILS'].map(csvEsc).join(','));
   lines.push(['Bill No', 'Bill Date', 'Type', 'Bill Amount', 'Paid Amount', 'Balance', 'Status'].map(csvEsc).join(','));

@@ -23,12 +23,14 @@ import {
   Award,
   Star,
   IndianRupee,
-  Receipt
+  Receipt,
+  Ban,
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
-import { Customer, Invoice, LeadSource } from '../types';
+import { CashFlowEntry, Customer, Invoice, LeadSource } from '../types';
 import { CollectPaymentModal } from './CollectPaymentModal';
 import { WhatsAppPendingModal } from './WhatsAppPendingModal';
+import { TransactionEditVoidModal, TransactionModalMode } from './TransactionEditVoidModal';
 import {
   CustomerFinancialSummary,
   formatAccountLabel,
@@ -62,6 +64,7 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
     invoices,
     invoicePayments,
     customerPaymentAllocations,
+    cashFlow,
     bankAccounts,
     theme,
     canDelete
@@ -79,6 +82,7 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
 
   // Customer Financial Ledger, Collect Payment & WhatsApp Pending Modals
   const [ledgerCustomer, setLedgerCustomer] = useState<Customer | null>(null);
+  const [txModalState, setTxModalState] = useState<{ entry: CashFlowEntry; mode: TransactionModalMode } | null>(null);
   const [collectModalState, setCollectModalState] = useState<{
     mode: 'single_invoice' | 'customer_multi';
     customer?: Customer | null;
@@ -1387,27 +1391,38 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
               </div>
 
               <div className="p-3.5 sm:p-4 overflow-y-auto overscroll-contain space-y-3.5 text-xs flex-1 min-h-0">
-                {/* Summary KPIs */}
+                {/* Summary KPIs (All 5 Separate Customer Account Values) */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <span className="text-[10px] uppercase text-slate-400 block">Total Bills</span>
-                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums">{fin.totalBills}</span>
-                  </div>
-                  <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <span className="text-[10px] uppercase text-slate-400 block">Total Billed</span>
+                    <span className="text-[10px] uppercase text-slate-400 block">1. Total Billed</span>
                     <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-blue-500">₹{fin.totalBilled.toLocaleString('en-IN')}</span>
+                    <span className="block text-[10px] text-slate-500">{fin.totalBills} bill{fin.totalBills === 1 ? '' : 's'}</span>
                   </div>
                   <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <span className="text-[10px] uppercase text-slate-400 block">Total Paid</span>
-                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-500">₹{fin.totalPaid.toLocaleString('en-IN')}</span>
+                    <span className="text-[10px] uppercase text-slate-400 block">2. Allocated Paid</span>
+                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-indigo-500">₹{fin.allocatedPaid.toLocaleString('en-IN')}</span>
+                    <span className="block text-[10px] text-slate-500">Applied to bills</span>
                   </div>
-                  <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-amber-950/30 border-amber-900/60' : 'bg-amber-50 border-amber-200'}`}>
-                    <span className="text-[10px] uppercase text-amber-500 block">Total Pending</span>
-                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-amber-500">₹{fin.totalPending.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className={`col-span-2 sm:col-span-1 p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <span className="text-[10px] uppercase text-cyan-500 block">Advance Credit</span>
+                  <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <span className="text-[10px] uppercase text-cyan-500 block">3. Unallocated Adv</span>
                     <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-cyan-500">₹{fin.unallocatedCredit.toLocaleString('en-IN')}</span>
+                    <span className="block text-[10px] text-slate-500">Customer credit</span>
+                  </div>
+                  <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <span className="text-[10px] uppercase text-emerald-500 block">4. Total Paid</span>
+                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-500">₹{fin.totalPaid.toLocaleString('en-IN')}</span>
+                    <span className="block text-[10px] text-slate-500">Allocated + Adv</span>
+                  </div>
+                  <div className={`col-span-2 sm:col-span-1 p-2.5 rounded-xl border ${isDark ? 'bg-amber-950/30 border-amber-900/60' : 'bg-amber-50 border-amber-200'}`}>
+                    <span className="text-[10px] uppercase text-amber-500 block">5. Net Outstanding</span>
+                    <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-amber-500">₹{fin.totalPending.toLocaleString('en-IN')}</span>
+                    <span className="block text-[10px] text-amber-600/80 dark:text-amber-400/80">
+                      {fin.excessCreditBalance > 0.01
+                        ? `Excess Cr: ₹${fin.excessCreditBalance.toLocaleString('en-IN')}`
+                        : fin.billWisePending > fin.totalPending + 0.01
+                          ? `Bill-wise: ₹${fin.billWisePending.toLocaleString('en-IN')}`
+                          : 'Net due (≥ ₹0)'}
+                    </span>
                   </div>
                 </div>
 
@@ -1574,33 +1589,124 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
                       Payment History ({fin.paymentRecords.length})
                     </h4>
                     <div className="space-y-1.5">
-                      {fin.paymentRecords.map(p => (
-                        <div
-                          key={p.id}
-                          className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-                            p.isReversed ? 'opacity-60 line-through' : ''
-                          } ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <span className="font-mono font-bold">{p.paymentReference}</span>
-                            <span className="mx-1.5 text-slate-400">·</span>
-                            <span>{p.date}</span>
-                            <span className="mx-1.5 text-slate-400">·</span>
-                            <span className="text-blue-500 font-semibold">{p.invoiceNumber || 'Advance / Unallocated'}</span>
-                            <span className="mx-1.5 text-slate-400">·</span>
-                            <span>{formatAccountLabel(p.accountType, p.bankAccountId, bankAccounts, p.paymentMode)}</span>
-                            {p.isReversed && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[9px] font-bold uppercase no-underline">
-                                Reversed
-                              </span>
-                            )}
+                      {fin.paymentRecords.map(p => {
+                        const linkedCf = p.cashFlowEntryId ? cashFlow.find(c => c.id === p.cashFlowEntryId) : undefined;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                              p.isReversed ? 'opacity-60 line-through' : ''
+                            } ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className="font-mono font-bold">{p.paymentReference}</span>
+                              <span className="mx-1.5 text-slate-400">·</span>
+                              <span>{p.date}</span>
+                              <span className="mx-1.5 text-slate-400">·</span>
+                              <span className="text-blue-500 font-semibold">{p.invoiceNumber || 'Advance / Unallocated'}</span>
+                              <span className="mx-1.5 text-slate-400">·</span>
+                              <span>{formatAccountLabel(p.accountType, p.bankAccountId, bankAccounts, p.paymentMode)}</span>
+                              {p.isReversed && (
+                                <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[9px] font-bold uppercase no-underline">
+                                  Reversed
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="font-mono font-bold text-emerald-500 tabular-nums">₹{p.amount.toLocaleString('en-IN')}</span>
+                              {!p.isReversed && linkedCf && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTxModalState({ entry: linkedCf, mode: 'edit' })}
+                                    className="p-1 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                    title="Edit Customer Payment"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTxModalState({ entry: linkedCf, mode: 'void' })}
+                                    className="p-1 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                    title="Void / Reverse Customer Payment"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
-                          <span className="font-mono font-bold text-emerald-500 tabular-nums shrink-0">₹{p.amount.toLocaleString('en-IN')}</span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
+
+                {/* Active Unallocated Customer Advances */}
+                {(() => {
+                  const activeAdvances = customerPaymentAllocations.filter(
+                    a =>
+                      !a.isReversed &&
+                      (a.customerId === ledgerCustomer.id ||
+                        (ledgerCustomer.phone && a.customerName?.toLowerCase() === ledgerCustomer.name.toLowerCase())) &&
+                      (Number(a.unallocatedAmount) || 0) > 0.01
+                  );
+                  if (activeAdvances.length === 0) return null;
+                  return (
+                    <div className="space-y-2">
+                      <h4 className="font-bold uppercase tracking-wider text-[11px] text-cyan-500">
+                        Unallocated Customer Advance Credits ({activeAdvances.length})
+                      </h4>
+                      <div className="space-y-1.5">
+                        {activeAdvances.map(adv => {
+                          const linkedCf = adv.cashFlowEntryId ? cashFlow.find(c => c.id === adv.cashFlowEntryId) : undefined;
+                          return (
+                            <div
+                              key={adv.id}
+                              className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                                isDark ? 'bg-cyan-950/20 border-cyan-900/60' : 'bg-cyan-50/60 border-cyan-200'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400">{adv.date}</span>
+                                <span className="mx-1.5 text-slate-400">·</span>
+                                <span>Original ₹{(adv.totalAmount || 0).toLocaleString('en-IN')}</span>
+                                <span className="mx-1.5 text-slate-400">·</span>
+                                <span>{formatAccountLabel(adv.accountType, adv.bankAccountId, bankAccounts, adv.paymentMode)}</span>
+                                {adv.notes && <span className="ml-1.5 italic text-slate-500">({adv.notes})</span>}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="font-mono font-bold text-cyan-600 dark:text-cyan-300">
+                                  ₹{(adv.unallocatedAmount || 0).toLocaleString('en-IN')} Avail
+                                </span>
+                                {linkedCf && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => setTxModalState({ entry: linkedCf, mode: 'edit' })}
+                                      className="p-1 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                      title="Edit Advance Payment"
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setTxModalState({ entry: linkedCf, mode: 'void' })}
+                                      className="p-1 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                      title="Void / Reverse Advance Payment"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1636,6 +1742,19 @@ export const CustomerDirectory: React.FC<CustomerDirectoryProps> = ({
           />
         );
       })()}
+
+      {/* Central Edit / Void Customer Payment Modal */}
+      {txModalState && (
+        <TransactionEditVoidModal
+          entry={cashFlow.find(c => c.id === txModalState.entry.id) || txModalState.entry}
+          initialMode={txModalState.mode}
+          onClose={() => setTxModalState(null)}
+          onSuccess={(msg) => {
+            setCustomerToast(msg);
+            setTimeout(() => setCustomerToast(null), 4000);
+          }}
+        />
+      )}
 
     </div>
   );

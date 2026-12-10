@@ -431,8 +431,12 @@ export interface CustomerPaymentAllocation {
   allocations: CustomerPaymentAllocationItem[];
   cashFlowEntryId?: string;
   isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
+  auditHistory?: FinancialAuditEntry[];
   createdBy?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface VendorPaymentRecord {
@@ -491,9 +495,29 @@ export interface VendorPaymentAllocation {
   isReversed?: boolean;
   reversedAt?: string;
   reversalReason?: string;
+  auditHistory?: FinancialAuditEntry[];
   createdBy?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface FinancialAuditChange {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface FinancialAuditEntry {
+  id: string;
+  originalTransactionId: string;
+  reversedTransactionId?: string;
+  action: 'edit' | 'void' | 'reconcile';
+  reason: string;
+  previousAmount?: number;
+  correctedAmount?: number;
+  timestamp: string;
+  performedBy: string;
+  changes?: FinancialAuditChange[];
 }
 
 export type CashFlowAccountingNature =
@@ -579,6 +603,12 @@ export interface CashFlowEntry {
   isReversed?: boolean;
   reversedAt?: string;
   reversalReason?: string;
+  reversedBy?: string;
+  reversedTransactionId?: string;
+  previousAmount?: number;
+  updatedAt?: string;
+  updatedBy?: string;
+  auditHistory?: FinancialAuditEntry[];
   createdBy?: string;
   createdAt?: string;
 }
@@ -641,6 +671,7 @@ export interface AdminSettings {
   openingCashBalance?: number; // Starting cash in hand balance (₹)
   defaultReminderDays?: number; // Configurable upcoming payment reminder days
   customMoneyOutReasons?: string[]; // User-added custom Money Out reasons
+  reconciliationAuditLog?: FinancialAuditEntry[]; // Audit log of reconciliation corrections
 }
 
 export interface Employee {
@@ -706,9 +737,16 @@ export interface SalaryInstallment {
   amount: number;
   paymentDate: string;
   paymentMode: PaymentMode;
+  accountType?: PaymentAccountType;
+  bankAccountId?: string;
   referenceNumber?: string;
   notes?: string;
   paidBy?: string;
+  cashFlowEntryId?: string;
+  isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
+  auditHistory?: FinancialAuditEntry[];
 }
 
 export interface SalaryPayment {

@@ -32,7 +32,8 @@ import {
   CreditCard,
   Award,
   Eye,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Ban,
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import {
@@ -70,6 +71,8 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
     salaryAdvances,
     recordSalaryPayment,
     recordSalaryInstallment,
+    editSalaryInstallment,
+    voidSalaryInstallment,
     updateSalaryAdjustments,
     bankAccounts,
     jobCards,
@@ -126,6 +129,20 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
 
   // Detailed Wage Slip Modal (live computed by employeeId + salaryMonth)
   const [viewingWageSlipEmpId, setViewingWageSlipEmpId] = useState<string | null>(null);
+  const [editingSalaryInst, setEditingSalaryInst] = useState<{
+    mode: 'edit' | 'void';
+    salaryPaymentId: string;
+    installmentId: string;
+    amount: string;
+    paymentDate: string;
+    paymentMode: PaymentMode;
+    accountType: PaymentAccountType;
+    bankAccountId: string;
+    referenceNumber: string;
+    notes: string;
+    reason: string;
+    error?: string;
+  } | null>(null);
 
   // Approved Additional Earnings & Deductions Modal State
   const [adjustingEmpId, setAdjustingEmpId] = useState<string | null>(null);
@@ -2764,6 +2781,7 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
                           <th className="py-2 px-3">Reference #</th>
                           <th className="py-2 px-3">Remarks</th>
                           <th className="py-2 px-3 text-right">Amount Paid</th>
+                          <th className="py-2 px-3 text-center print:hidden">Actions</th>
                         </tr>
                       </thead>
                       <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
@@ -2775,11 +2793,69 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
                               <td className="py-2 px-3 font-mono text-slate-500">{p.referenceNumber || '—'}</td>
                               <td className="py-2 px-3 text-slate-400 truncate max-w-[160px]">{p.notes || 'Salary Installment'}</td>
                               <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600">₹{p.amount.toLocaleString('en-IN')}</td>
+                              <td className="py-2 px-3 text-center whitespace-nowrap print:hidden">
+                                {(() => {
+                                  const salDoc = salaryPayments.find(
+                                    s => s.employeeId === viewingWageSlipEmp.id && s.month === salaryMonth
+                                  );
+                                  if (!salDoc || !p.id || p.id.startsWith('legacy-')) return null;
+                                  return (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setEditingSalaryInst({
+                                            mode: 'edit',
+                                            salaryPaymentId: salDoc.id,
+                                            installmentId: p.id,
+                                            amount: String(p.amount),
+                                            paymentDate: p.paymentDate,
+                                            paymentMode: p.paymentMode || 'upi',
+                                            accountType: p.accountType || (p.paymentMode === 'cash' ? 'cash' : 'bank'),
+                                            bankAccountId: p.bankAccountId || bankAccounts[0]?.id || '',
+                                            referenceNumber: p.referenceNumber || '',
+                                            notes: p.notes || '',
+                                            reason: '',
+                                          })
+                                        }
+                                        className="p-1 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                        title="Edit salary payment installment"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      {canDelete && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingSalaryInst({
+                                              mode: 'void',
+                                              salaryPaymentId: salDoc.id,
+                                              installmentId: p.id,
+                                              amount: String(p.amount),
+                                              paymentDate: p.paymentDate,
+                                              paymentMode: p.paymentMode || 'upi',
+                                              accountType: p.accountType || (p.paymentMode === 'cash' ? 'cash' : 'bank'),
+                                              bankAccountId: p.bankAccountId || bankAccounts[0]?.id || '',
+                                              referenceNumber: p.referenceNumber || '',
+                                              notes: p.notes || '',
+                                              reason: '',
+                                            })
+                                          }
+                                          className="p-1 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                          title="Void / Reverse salary payment"
+                                        >
+                                          <Ban className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </td>
                             </tr>
                           ))
                         ) : (
                           <tr>
-                            <td colSpan={5} className="py-4 text-center text-slate-400 italic">
+                            <td colSpan={6} className="py-4 text-center text-slate-400 italic">
                               No payment installments recorded yet for this month.
                             </td>
                           </tr>
@@ -2789,6 +2865,7 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
                           <td className="py-2.5 px-3 text-right font-mono text-emerald-600 text-sm">
                             ₹{viewingWageSlipCalc.totalPaid.toLocaleString('en-IN')}
                           </td>
+                          <td className="print:hidden" />
                         </tr>
                       </tbody>
                     </table>
@@ -2839,6 +2916,260 @@ export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
               </div>
 
             </div>
+          </div>
+        </div>
+      )}
+      {/* Edit / Void Salary Payment Installment Modal */}
+      {editingSalaryInst && (
+        <div
+          className="fixed inset-0 z-70 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setEditingSalaryInst(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
+              isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between ${
+                editingSalaryInst.mode === 'void'
+                  ? isDark ? 'bg-rose-950/50 border-rose-900' : 'bg-rose-50 border-rose-200'
+                  : isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                {editingSalaryInst.mode === 'edit' ? (
+                  <>
+                    <Edit3 className="w-4 h-4 text-indigo-500" />
+                    <span>Edit Salary Payment</span>
+                  </>
+                ) : (
+                  <>
+                    <Ban className="w-4 h-4 text-rose-500" />
+                    <span>Void / Reverse Salary Payment</span>
+                  </>
+                )}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingSalaryInst(null)}
+                className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                if (editingSalaryInst.mode === 'edit') {
+                  const amt = parseFloat(editingSalaryInst.amount);
+                  if (!Number.isFinite(amt) || amt <= 0) {
+                    setEditingSalaryInst(prev => prev ? { ...prev, error: 'Amount must be greater than ₹0.' } : null);
+                    return;
+                  }
+                  const res = editSalaryInstallment({
+                    salaryPaymentId: editingSalaryInst.salaryPaymentId,
+                    installmentId: editingSalaryInst.installmentId,
+                    amount: amt,
+                    paymentDate: editingSalaryInst.paymentDate,
+                    paymentMode: editingSalaryInst.paymentMode,
+                    accountType: editingSalaryInst.accountType,
+                    bankAccountId: editingSalaryInst.accountType === 'bank' ? editingSalaryInst.bankAccountId : undefined,
+                    referenceNumber: editingSalaryInst.referenceNumber.trim(),
+                    notes: editingSalaryInst.notes.trim(),
+                    reason: editingSalaryInst.reason.trim() || 'Salary payment updated',
+                  });
+                  if (!res.success) {
+                    setEditingSalaryInst(prev => prev ? { ...prev, error: res.error || 'Could not update payment.' } : null);
+                    return;
+                  }
+                  showEmpToast('Salary payment updated & Money Flow recalculated.');
+                  setEditingSalaryInst(null);
+                } else {
+                  if (!editingSalaryInst.reason.trim()) {
+                    setEditingSalaryInst(prev => prev ? { ...prev, error: 'Please provide a reason for voiding this salary payment.' } : null);
+                    return;
+                  }
+                  const res = voidSalaryInstallment({
+                    salaryPaymentId: editingSalaryInst.salaryPaymentId,
+                    installmentId: editingSalaryInst.installmentId,
+                    reason: editingSalaryInst.reason.trim(),
+                  });
+                  if (!res.success) {
+                    setEditingSalaryInst(prev => prev ? { ...prev, error: res.error || 'Could not void payment.' } : null);
+                    return;
+                  }
+                  showEmpToast('Salary payment voided & Cash/Bank balance restored.');
+                  setEditingSalaryInst(null);
+                }
+              }}
+              className="p-5 space-y-3.5 text-xs"
+            >
+              {editingSalaryInst.error && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium">
+                  {editingSalaryInst.error}
+                </div>
+              )}
+
+              {editingSalaryInst.mode === 'edit' ? (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Amount (₹) *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        required
+                        value={editingSalaryInst.amount}
+                        onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, amount: e.target.value, error: undefined } : null)}
+                        className={`w-full rounded-lg px-3 py-2 text-xs font-mono font-bold border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Payment Date *</label>
+                      <input
+                        type="date"
+                        required
+                        value={editingSalaryInst.paymentDate}
+                        onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, paymentDate: e.target.value } : null)}
+                        className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Mode</label>
+                      <select
+                        value={editingSalaryInst.paymentMode}
+                        onChange={e => {
+                          const m = e.target.value as PaymentMode;
+                          setEditingSalaryInst(prev => prev ? {
+                            ...prev,
+                            paymentMode: m,
+                            accountType: m === 'cash' ? 'cash' : 'bank',
+                            bankAccountId: m === 'cash' ? '' : (prev.bankAccountId || bankAccounts[0]?.id || ''),
+                          } : null);
+                        }}
+                        className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      >
+                        <option value="cash">Cash</option>
+                        <option value="upi">UPI</option>
+                        <option value="bank_transfer">Bank Transfer</option>
+                        <option value="cheque">Cheque</option>
+                        <option value="other">Other</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Paid From Account</label>
+                      <select
+                        value={editingSalaryInst.accountType === 'cash' ? 'CASH' : editingSalaryInst.bankAccountId}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setEditingSalaryInst(prev => prev ? {
+                            ...prev,
+                            accountType: val === 'CASH' ? 'cash' : 'bank',
+                            bankAccountId: val === 'CASH' ? '' : val,
+                            paymentMode: val === 'CASH' ? 'cash' : (prev.paymentMode === 'cash' ? 'upi' : prev.paymentMode),
+                          } : null);
+                        }}
+                        className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      >
+                        <option value="CASH">Cash in Hand</option>
+                        {bankAccounts.map(b => (
+                          <option key={b.id} value={b.id}>{b.bankName}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Reference #</label>
+                      <input
+                        type="text"
+                        value={editingSalaryInst.referenceNumber}
+                        onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, referenceNumber: e.target.value } : null)}
+                        className={`w-full rounded-lg px-3 py-2 text-xs font-mono border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Remarks</label>
+                      <input
+                        type="text"
+                        value={editingSalaryInst.notes}
+                        onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, notes: e.target.value } : null)}
+                        className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                          isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Edit Reason (Audit)</label>
+                    <input
+                      type="text"
+                      value={editingSalaryInst.reason}
+                      onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, reason: e.target.value } : null)}
+                      placeholder="e.g. Corrected bank account or amount"
+                      className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                        isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200">
+                    Voiding this <strong>₹{Number(editingSalaryInst.amount).toLocaleString('en-IN')}</strong> salary payment will recalculate the employee's paid total and restore the linked Cash / Bank balance in Money Flow.
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Reason for Void / Reversal *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingSalaryInst.reason}
+                      onChange={e => setEditingSalaryInst(prev => prev ? { ...prev, reason: e.target.value, error: undefined } : null)}
+                      placeholder="e.g. Duplicate payout entry / Wrong staff selected"
+                      className={`w-full rounded-lg px-3 py-2 text-xs border ${
+                        isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingSalaryInst(null)}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={`px-4 py-2 rounded-lg text-xs font-bold text-white cursor-pointer ${
+                    editingSalaryInst.mode === 'edit'
+                      ? 'bg-indigo-600 hover:bg-indigo-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {editingSalaryInst.mode === 'edit' ? 'Save & Recalculate' : 'Confirm Void & Reverse'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

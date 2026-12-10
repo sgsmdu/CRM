@@ -1170,6 +1170,9 @@ export interface EmployeeSalaryLedgerEntry {
   notes?: string;
   paidBy?: string;
   sourceSalaryId: string;
+  accountType?: PaymentAccountType;
+  bankAccountId?: string;
+  cashFlowEntryId?: string;
 }
 
 export interface EmployeeSalaryCalculation {
@@ -1323,6 +1326,7 @@ export const calculateEmployeeMonthlySalary = (
     const installments = doc.payments || [];
     if (installments.length > 0) {
       installments.forEach((p, idx) => {
+        if (p.isReversed) return;
         const amt = round2(Math.max(0, Number(p.amount) || 0));
         if (amt <= 0) return;
         const pid = p.id || `${doc.id}-inst-${idx}`;
@@ -1337,6 +1341,9 @@ export const calculateEmployeeMonthlySalary = (
           notes: p.notes || 'Salary Installment',
           paidBy: p.paidBy,
           sourceSalaryId: doc.id,
+          accountType: p.accountType,
+          bankAccountId: p.bankAccountId,
+          cashFlowEntryId: p.cashFlowEntryId,
         });
       });
     } else if (doc.status === 'paid' && (Number(doc.netPaid) || 0) > 0) {

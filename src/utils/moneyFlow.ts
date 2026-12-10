@@ -520,9 +520,12 @@ export const getInvoicePaymentRecords = (
 export interface CustomerFinancialSummary {
   totalBills: number;
   totalBilled: number;
+  allocatedPaid: number;
   totalPaid: number;
+  billWisePending: number;
   totalPending: number;
   unallocatedCredit: number;
+  excessCreditBalance: number;
   allInvoices: Invoice[];
   pendingInvoices: Invoice[];
   settledInvoices: Invoice[];
@@ -541,10 +544,10 @@ export const getCustomerFinancialSummary = (
     .sort((a, b) => b.date.localeCompare(a.date));
 
   const totalBilled = round2(allInvoices.reduce((s, inv) => s + (inv.grandTotal || 0), 0));
-  const totalPaid = round2(allInvoices.reduce((s, inv) => s + Math.min(inv.grandTotal || 0, inv.paidAmount || 0), 0));
+  const allocatedPaid = round2(allInvoices.reduce((s, inv) => s + Math.min(inv.grandTotal || 0, inv.paidAmount || 0), 0));
   const pendingInvoices = allInvoices.filter(inv => amountDue(inv) > 0);
   const settledInvoices = allInvoices.filter(inv => amountDue(inv) === 0);
-  const totalPending = round2(pendingInvoices.reduce((s, inv) => s + amountDue(inv), 0));
+  const billWisePending = round2(pendingInvoices.reduce((s, inv) => s + amountDue(inv), 0));
 
   const invoiceIds = new Set(allInvoices.map(i => i.id));
   const custPhone = normalizePhoneDigits(customer.phone);
@@ -578,6 +581,11 @@ export const getCustomerFinancialSummary = (
       }, 0)
   );
 
+  const unallocatedCredit = round2(unallocatedFromAllocations + directUnallocatedPayments);
+  const totalPaid = round2(allocatedPaid + unallocatedCredit);
+  const totalPending = round2(Math.max(0, totalBilled - totalPaid));
+  const excessCreditBalance = round2(Math.max(0, totalPaid - totalBilled));
+
   const paymentRecords = invoicePayments
     .filter(
       p =>
@@ -590,9 +598,12 @@ export const getCustomerFinancialSummary = (
   return {
     totalBills: allInvoices.length,
     totalBilled,
+    allocatedPaid,
     totalPaid,
+    billWisePending,
     totalPending,
-    unallocatedCredit: round2(unallocatedFromAllocations + directUnallocatedPayments),
+    unallocatedCredit,
+    excessCreditBalance,
     allInvoices,
     pendingInvoices,
     settledInvoices,

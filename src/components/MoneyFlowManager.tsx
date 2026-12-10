@@ -114,6 +114,7 @@ import { RecurringExpensesTab } from './finance/RecurringExpensesTab';
 import { SavingsInvestmentsTab } from './finance/SavingsInvestmentsTab';
 import { MonthlyFinancialReportTab } from './finance/MonthlyFinancialReportTab';
 import { ContactsLendingTab } from './finance/ContactsLendingTab';
+import { TransactionEditVoidModal, TransactionModalMode } from './TransactionEditVoidModal';
 
 export type MoneyFlowSubPage = 
   | 'dashboard' 
@@ -224,6 +225,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
   const [isOpeningCashModalOpen, setIsOpeningCashModalOpen] = useState(false);
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<CashFlowEntry | null>(null);
+  const [txModalState, setTxModalState] = useState<{ entry: CashFlowEntry; mode: TransactionModalMode } | null>(null);
   const [whatsAppPendingTarget, setWhatsAppPendingTarget] = useState<{
     customerName: string;
     customerPhone: string;
@@ -1473,12 +1475,15 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
     setIsAddBankModalOpen(true);
   };
 
-  // 6. Delete Transaction
+  // 6. Open Transaction Details / Edit / Void Modal (no window.confirm, safe reversal with audit trail)
+  const handleViewTransaction = (entry: CashFlowEntry) => {
+    setTxModalState({ entry, mode: 'view' });
+  };
+  const handleEditTransaction = (entry: CashFlowEntry) => {
+    setTxModalState({ entry, mode: 'edit' });
+  };
   const handleDeleteTransaction = (entry: CashFlowEntry) => {
-    if (confirm(`Are you sure you want to delete this ${entry.type} entry: "${entry.description}" (₹${entry.amount.toLocaleString('en-IN')})?\n\nThis will update your ledger balances.`)) {
-      deleteCashFlowEntry(entry.id);
-      showToast('Transaction removed successfully.');
-    }
+    setTxModalState({ entry, mode: 'void' });
   };
 
   // 7. Save Opening Cash
@@ -2291,12 +2296,28 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleViewTransaction(entry)}
+                              className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                              title="View details & audit trail"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleEditTransaction(entry)}
+                              className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                              title="Edit transaction & recalculate balances"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
                             {canDelete && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteTransaction(entry)}
                                 className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                title="Delete entry (Admin Only)"
+                                title="Void / Reverse transaction"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2500,17 +2521,35 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           <td className="py-3 px-4 font-mono font-bold text-right text-rose-600">
                             {isCashOut ? `₹${entry.amount.toLocaleString('en-IN')}` : '—'}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            {canDelete && (
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteTransaction(entry)}
-                                className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                title="Delete entry"
+                                onClick={() => handleViewTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                                title="View details & audit trail"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5" />
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit cash entry"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(entry)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                  title="Void / Reverse cash entry"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2712,7 +2751,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
               <span className="text-xs text-slate-500 font-semibold uppercase">Total Money In (All-Time)</span>
               <div className="mt-2 text-2xl font-bold font-mono text-emerald-600">
                 ₹{cashFlow
-                  .filter(e => e.type === 'income' && !e.isTransfer)
+                  .filter(e => !e.isReversed && e.type === 'income' && !e.isTransfer)
                   .reduce((acc, it) => acc + (Number(it.amount) || 0), 0)
                   .toLocaleString('en-IN')}
               </div>
@@ -2818,17 +2857,35 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           <td className="py-3 px-4 font-mono font-bold text-right text-emerald-600 whitespace-nowrap">
                             +₹{entry.amount.toLocaleString('en-IN')}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            {canDelete && (
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteTransaction(entry)}
-                                className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                title="Delete entry"
+                                onClick={() => handleViewTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                                title="View details & audit trail"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5" />
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit Money In entry"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(entry)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                  title="Void / Reverse Money In entry"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -3164,7 +3221,7 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           }`}>
                             -₹{entry.amount.toLocaleString('en-IN')}
                           </td>
-                          <td className="py-3 px-4 text-center">
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
                               {entry.attachmentUrl && (
                                 <button
@@ -3176,12 +3233,28 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                                   <Eye className="w-3.5 h-3.5" />
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                onClick={() => handleViewTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                                title="View details & audit trail"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit Money Out & recalculate linked balances"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
                               {canDelete && (
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteTransaction(entry)}
                                   className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                  title="Delete entry"
+                                  title="Void / Reverse Money Out"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -3307,17 +3380,35 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           <td className="py-3 px-4 font-mono font-bold text-right text-rose-600 whitespace-nowrap">
                             ₹{entry.amount.toLocaleString('en-IN')}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            {canDelete && (
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteTransaction(entry)}
-                                className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                title="Delete expense entry"
+                                onClick={() => handleViewTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                                title="View expense details"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <FileText className="w-3.5 h-3.5" />
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit expense entry"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(entry)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                  title="Void / Reverse expense entry"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -3412,17 +3503,35 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           <td className="py-3 px-4 font-mono font-bold text-right text-purple-600 dark:text-purple-400 whitespace-nowrap">
                             ₹{entry.amount.toLocaleString('en-IN')}
                           </td>
-                          <td className="py-3 px-4 text-center">
-                            {canDelete && (
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteTransaction(entry)}
-                                className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
-                                title="Delete transfer"
+                                onClick={() => handleViewTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 cursor-pointer"
+                                title="View transfer details"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5" />
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit transfer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(entry)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                  title="Void / Reverse transfer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -6043,11 +6152,13 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                     <th className="py-2.5 px-3">Ref / UTR</th>
                     <th className="py-2.5 px-3 text-right text-emerald-600">Credit (+)</th>
                     <th className="py-2.5 px-3 text-right text-rose-600">Debit (-)</th>
+                    <th className="py-2.5 px-3 text-center">Action</th>
                   </tr>
                 </thead>
                 <tbody className={`divide-y font-sans ${isDark ? 'divide-slate-800/80' : 'divide-slate-100'}`}>
                   {cashFlow
                     .filter(e => {
+                      if (e.isReversed) return false;
                       if (e.isTransfer || e.type === 'transfer') {
                         return e.bankAccountId === viewingBankLedger.id || e.toBankAccountId === viewingBankLedger.id;
                       }
@@ -6081,6 +6192,28 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
                           </td>
                           <td className="py-2.5 px-3 font-mono font-bold text-right text-rose-600">
                             {isDebit ? `-₹${entry.amount.toLocaleString('en-IN')}` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEditTransaction(entry)}
+                                className="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                title="Edit transaction"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(entry)}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                  title="Void / Reverse transaction"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -6208,6 +6341,16 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
         customer={collectCustomerTarget}
         onPaymentSaved={(msg) => showToast(msg)}
       />
+
+      {/* Central Transaction Details / Edit / Void Modal */}
+      {txModalState && (
+        <TransactionEditVoidModal
+          entry={cashFlow.find(c => c.id === txModalState.entry.id) || txModalState.entry}
+          initialMode={txModalState.mode}
+          onClose={() => setTxModalState(null)}
+          onSuccess={(msg) => showToast(msg)}
+        />
+      )}
     </div>
   );
 };

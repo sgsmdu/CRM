@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownLeft,
+  Ban,
   Building2,
   CheckCircle2,
   CreditCard,
@@ -22,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
-import type { Vendor, VendorBill } from '../types';
+import type { CashFlowEntry, Vendor, VendorBill } from '../types';
 import {
   buildVendorCompleteLedger,
   exportVendorLedgerToCsv,
@@ -33,6 +34,7 @@ import {
 import { formatAccountLabel } from '../utils/moneyFlow';
 import { round2 } from '../utils/accounting';
 import { generateA4PortraitPdfFromElement, triggerBlobDownload } from '../utils/pdfShare';
+import { TransactionEditVoidModal, TransactionModalMode } from './TransactionEditVoidModal';
 
 export type VendorDetailTab = 'payments' | 'bills' | 'advances';
 
@@ -89,8 +91,22 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
     outstandingOnly: initialOutstandingOnly,
   });
 
-  // Payment detail modal state
+  // Payment detail & edit/void modal state
   const [selectedPayment, setSelectedPayment] = useState<VendorPaymentLedgerRow | null>(null);
+  const [txModalState, setTxModalState] = useState<{ entry: CashFlowEntry; mode: TransactionModalMode } | null>(null);
+
+  const openPaymentAction = (row: VendorPaymentLedgerRow, mode: TransactionModalMode) => {
+    const cf = row.cashFlowEntryId ? cashFlow.find(c => c.id === row.cashFlowEntryId) : undefined;
+    if (!cf) {
+      setExportFeedback({
+        type: 'error',
+        text: 'This legacy payment record is not linked to a Money Flow entry. Use Admin Hub → Audit & Reconciliation to inspect.',
+      });
+      return;
+    }
+    setSelectedPayment(null);
+    setTxModalState({ entry: cf, mode });
+  };
 
   // Advance allocator state
   const [selectedAdvanceId, setSelectedAdvanceId] = useState<string>('');
@@ -406,67 +422,67 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-          {/* A. Vendor Account Summary Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {/* A. Vendor Account Summary Cards (All 5 Separate Values + Excess Credit if > 0) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
             <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Purchase Bills</div>
-              <div className="mt-1 text-lg font-extrabold font-mono">{ledger.summary.totalBillCount}</div>
-              <div className="text-[10px] text-slate-500">{ledger.summary.pendingBillCount} pending</div>
-            </div>
-
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Purchase</div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">1. Total Purchase</div>
               <div className="mt-1 text-base sm:text-lg font-extrabold font-mono">
                 ₹{fmtInr(ledger.summary.totalPurchaseAmount)}
               </div>
-              <div className="text-[10px] text-slate-500">All vendor bills</div>
+              <div className="text-[10px] text-slate-500">
+                {ledger.summary.totalBillCount} bill{ledger.summary.totalBillCount === 1 ? '' : 's'} ({ledger.summary.pendingBillCount} pending)
+              </div>
+            </div>
+
+            <div className={`p-3 rounded-xl border ${isDark ? 'bg-blue-950/20 border-blue-900/50' : 'bg-blue-50/70 border-blue-200'}`}>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                2. Allocated Paid
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-blue-700 dark:text-blue-400">
+                ₹{fmtInr(ledger.summary.totalAllocatedPayments)}
+              </div>
+              <div className="text-[10px] text-blue-700/80 dark:text-blue-400/80">
+                Matched to bills
+              </div>
+            </div>
+
+            <div className={`p-3 rounded-xl border ${isDark ? 'bg-indigo-950/25 border-indigo-800/60' : 'bg-indigo-50/80 border-indigo-200'}`}>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                3. Unallocated / Advance
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-indigo-700 dark:text-indigo-300">
+                ₹{fmtInr(ledger.summary.unallocatedVendorAdvance)}
+              </div>
+              <div className="text-[10px] text-indigo-700/80 dark:text-indigo-400/80">
+                {ledger.advances.length} active credit{ledger.advances.length === 1 ? '' : 's'}
+              </div>
             </div>
 
             <div className={`p-3 rounded-xl border ${isDark ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-emerald-50/70 border-emerald-200'}`}>
               <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                Total Paid (Money Out)
+                4. Total Paid Amount
               </div>
               <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400">
                 ₹{fmtInr(ledger.summary.totalPaidOut)}
               </div>
               <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80">
-                {ledger.paymentHistory.length} payment{ledger.paymentHistory.length === 1 ? '' : 's'}
+                Allocated + Advance ({ledger.paymentHistory.length} tx)
               </div>
             </div>
 
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-amber-950/20 border-amber-900/50' : 'bg-amber-50/70 border-amber-200'}`}>
+            <div className={`p-3 rounded-xl border col-span-2 sm:col-span-1 ${isDark ? 'bg-amber-950/20 border-amber-900/50' : 'bg-amber-50/70 border-amber-200'}`}>
               <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                Outstanding Balance
+                5. Net Outstanding
               </div>
               <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-amber-700 dark:text-amber-400">
                 ₹{fmtInr(ledger.summary.totalOutstandingBalance)}
               </div>
               <div className="text-[10px] text-amber-700/80 dark:text-amber-400/80">
-                Paid on bills: ₹{fmtInr(ledger.summary.totalPaidOnBills)}
-              </div>
-            </div>
-
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-indigo-950/20 border-indigo-900/50' : 'bg-indigo-50/70 border-indigo-200'}`}>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
-                Total Advance Paid
-              </div>
-              <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-indigo-700 dark:text-indigo-400">
-                ₹{fmtInr(ledger.summary.totalAdvancePaid)}
-              </div>
-              <div className="text-[10px] text-indigo-700/80 dark:text-indigo-400/80">
-                Advance pool total
-              </div>
-            </div>
-
-            <div className={`p-3 rounded-xl border ${isDark ? 'bg-violet-950/25 border-violet-800/60' : 'bg-violet-50/80 border-violet-200'}`}>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-400">
-                Unallocated Advance
-              </div>
-              <div className="mt-1 text-base sm:text-lg font-extrabold font-mono text-violet-700 dark:text-violet-300">
-                ₹{fmtInr(ledger.summary.unallocatedVendorAdvance)}
-              </div>
-              <div className="text-[10px] text-violet-700/80 dark:text-violet-400/80">
-                {ledger.advances.length} active credit{ledger.advances.length === 1 ? '' : 's'}
+                {ledger.summary.excessCreditBalance > 0.01
+                  ? `Excess Vendor Credit: ₹${fmtInr(ledger.summary.excessCreditBalance)}`
+                  : ledger.summary.billWiseOutstanding > ledger.summary.totalOutstandingBalance + 0.01
+                    ? `Bill-wise due: ₹${fmtInr(ledger.summary.billWiseOutstanding)}`
+                    : 'Net payable (≥ ₹0)'}
               </div>
             </div>
           </div>
@@ -761,6 +777,7 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
                         <th className="px-3 py-2.5">Linked Purchase Bill(s)</th>
                         <th className="px-3 py-2.5">Remarks</th>
                         <th className="px-3 py-2.5 text-center">Status</th>
+                        <th className="px-3 py-2.5 text-center">Actions</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-slate-800/80' : 'divide-slate-100'}`}>
@@ -827,6 +844,33 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
                             >
                               {row.status}
                             </span>
+                          </td>
+                          <td
+                            className="px-3 py-2.5 text-center whitespace-nowrap"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1">
+                              {row.cashFlowEntryId && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentAction(row, 'edit')}
+                                    className="p-1 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 cursor-pointer"
+                                    title="Edit Money Out payment & recalculate bills"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentAction(row, 'void')}
+                                    className="p-1 rounded text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950 cursor-pointer"
+                                    title="Void / Reverse Money Out payment"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1363,7 +1407,29 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-end pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  {selectedPayment.cashFlowEntryId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openPaymentAction(selectedPayment, 'edit')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>Edit Payment</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openPaymentAction(selectedPayment, 'void')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Void / Reverse</span>
+                      </button>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setSelectedPayment(null)}
@@ -1375,6 +1441,16 @@ export const VendorDetailDrawer: React.FC<VendorDetailDrawerProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Central Edit / Void Transaction Modal */}
+      {txModalState && (
+        <TransactionEditVoidModal
+          entry={cashFlow.find(c => c.id === txModalState.entry.id) || txModalState.entry}
+          initialMode={txModalState.mode}
+          onClose={() => setTxModalState(null)}
+          onSuccess={(msg) => setExportFeedback({ type: 'success', text: msg })}
+        />
       )}
 
       {/* Off-screen Printable A4 Portrait Vendor Ledger Report Container for PDF Export */}
