@@ -53,6 +53,8 @@ import {
   JobCard
 } from '../types';
 import { round2 } from '../utils/accounting';
+import { PdfWhatsAppShareModal } from './PdfWhatsAppShareModal';
+import { buildQuotationWhatsAppMessage } from '../utils/pdfShare';
 import { DEFAULT_SGS_QUOTATION_LETTERHEAD_BG } from '../utils/brandAssets';
 
 interface ManualQuotationManagerProps {
@@ -113,6 +115,7 @@ export const ManualQuotationManager: React.FC<ManualQuotationManagerProps> = ({
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
   const [pdfPreviewQuotation, setPdfPreviewQuotation] = useState<ManualQuotation | null>(null);
+  const [isPdfShareModalOpen, setIsPdfShareModalOpen] = useState(false);
   const [versionHistoryQuotation, setVersionHistoryQuotation] = useState<ManualQuotation | null>(null);
   const [statusModalQuotation, setStatusModalQuotation] = useState<ManualQuotation | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -1209,22 +1212,28 @@ Please review the proposal options and let us know your preferred configuration!
                           <td className="py-3 px-4 text-right">
                             <div className="flex items-center justify-end gap-1">
                               
-                              {/* Preview PDF */}
+                              {/* Preview / Print PDF */}
                               <button
-                                onClick={() => setPdfPreviewQuotation(q)}
+                                onClick={() => {
+                                  setIsPdfShareModalOpen(false);
+                                  setPdfPreviewQuotation(q);
+                                }}
                                 className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                                   isDark ? 'text-blue-400 hover:bg-slate-800' : 'text-blue-600 hover:bg-blue-50'
                                 }`}
-                                title="Customer PDF Preview (Prices & Internal Charges Hidden)"
+                                title="Preview / Print Customer PDF"
                               >
-                                <Eye className="w-4 h-4" />
+                                <Printer className="w-4 h-4" />
                               </button>
 
-                              {/* WhatsApp Share */}
+                              {/* Share PDF via WhatsApp */}
                               <button
-                                onClick={() => handleShareWhatsApp(q)}
+                                onClick={() => {
+                                  setPdfPreviewQuotation(q);
+                                  setIsPdfShareModalOpen(true);
+                                }}
                                 className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                title="Share quotation proposal summary on WhatsApp"
+                                title="Share Quotation A4 PDF on WhatsApp"
                               >
                                 <Share2 className="w-4 h-4" />
                               </button>
@@ -2994,16 +3003,18 @@ Please review the proposal options and let us know your preferred configuration!
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
-                onClick={() => handleShareWhatsApp(pdfPreviewQuotation)}
-                className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                type="button"
+                onClick={() => setIsPdfShareModalOpen(true)}
+                className="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
               >
                 <Share2 className="w-3.5 h-3.5" />
-                <span>Share on WhatsApp</span>
+                <span>Share PDF</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => window.print()}
                 className="px-3.5 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
               >
@@ -3012,7 +3023,11 @@ Please review the proposal options and let us know your preferred configuration!
               </button>
 
               <button
-                onClick={() => setPdfPreviewQuotation(null)}
+                type="button"
+                onClick={() => {
+                  setIsPdfShareModalOpen(false);
+                  setPdfPreviewQuotation(null);
+                }}
                 className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -3253,6 +3268,29 @@ Please review the proposal options and let us know your preferred configuration!
         </div>
       </div>
     )}
+
+    {pdfPreviewQuotation && (() => {
+      const matchedCustomer = pdfPreviewQuotation.customerId
+        ? customers.find(c => c.id === pdfPreviewQuotation.customerId)
+        : customers.find(c => c.name.trim().toLowerCase() === (pdfPreviewQuotation.customerName || '').trim().toLowerCase());
+      const resolvedPhone = matchedCustomer?.phone || pdfPreviewQuotation.customerPhone || '';
+      return (
+        <PdfWhatsAppShareModal
+          isOpen={isPdfShareModalOpen}
+          onClose={() => setIsPdfShareModalOpen(false)}
+          documentType="quotation"
+          documentNumber={pdfPreviewQuotation.quotationNumber}
+          customerName={matchedCustomer?.name || pdfPreviewQuotation.customerName}
+          initialPhone={resolvedPhone}
+          initialMessage={buildQuotationWhatsAppMessage()}
+          suggestedFileName={`SGS_Quotation_${pdfPreviewQuotation.quotationNumber}.pdf`}
+          getPrintElement={() =>
+            document.querySelector('#customerPdfContainer .quotation-print') as HTMLElement | null
+          }
+          isDark={isDark}
+        />
+      );
+    })()}
     </>
   );
 };

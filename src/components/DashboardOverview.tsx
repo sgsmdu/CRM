@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { JobCard, JobStatus } from '../types';
+import { computeActiveJobStatusSummary } from '../utils/accounting';
 import { NavTab } from './Navbar';
 
 interface DashboardOverviewProps {
   onNavigate: (tab: NavTab) => void;
+  onOpenJobsByStatus?: (status: JobStatus | 'all') => void;
   onOpenNewJobModal: () => void;
   onOpenVendorBillModal: () => void;
   onOpenNewCustomerModal: () => void;
@@ -35,14 +37,10 @@ interface DashboardOverviewProps {
 
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onNavigate,
+  onOpenJobsByStatus,
   onOpenNewJobModal,
-  onOpenVendorBillModal,
-  onOpenNewCustomerModal,
-  onSelectJobForWhatsApp,
-  onOpenGoogleSheetsModal,
-  onShowJob,
 }) => {
-  const { customers, jobCards, inventory, vendorBills, cashFlow, updateJobCardStatus, theme } = useSgs();
+  const { customers, jobCards, inventory, vendorBills, cashFlow, theme } = useSgs();
   const isDark = theme === 'dark';
 
   // Calculations
@@ -130,71 +128,30 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </div>
 
-        {/* Quick Action Buttons */}
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
-            onClick={onOpenNewJobModal}
-            className="h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-all shadow-sm shadow-blue-600/20 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>Create Job</span>
-          </button>
-          <button
-            onClick={onOpenVendorBillModal}
+            type="button"
+            onClick={() => (onOpenJobsByStatus ? onOpenJobsByStatus('all') : onNavigate('job_card_list'))}
             className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
-              isDark 
-                ? 'text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border-slate-700' 
-                : 'text-blue-800 hover:text-blue-900 bg-blue-50/80 hover:bg-blue-100 border-blue-200'
-            }`}
-          >
-            <Receipt className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-            <span>Vendor Bill</span>
-          </button>
-          <button
-            onClick={onOpenNewCustomerModal}
-            className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
-              isDark 
-                ? 'text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border-slate-700' 
+              isDark
+                ? 'text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border-slate-700'
                 : 'text-slate-800 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border-slate-200'
             }`}
           >
-            <Users className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>Add Customer</span>
-          </button>
-          {onOpenGoogleSheetsModal && (
-            <button
-              onClick={onOpenGoogleSheetsModal}
-              className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
-                isDark
-                  ? 'text-emerald-300 hover:text-white bg-emerald-950/70 hover:bg-emerald-600 border-emerald-800'
-                  : 'text-emerald-800 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300'
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>Sheets Sync</span>
-            </button>
-          )}
-          <button
-            onClick={() => onNavigate('leads')}
-            className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
-              isDark
-                ? 'text-sky-300 hover:text-white bg-sky-950/70 hover:bg-sky-600 border-sky-800'
-                : 'text-sky-800 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border-sky-300'
-            }`}
-          >
-            <Share2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-            <span>Lead Sources</span>
+            <Wrench className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <span>Open Job Card List</span>
           </button>
           <button
-            onClick={() => onNavigate('admin')}
+            type="button"
+            onClick={() => onNavigate('call_closed')}
             className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
               isDark
-                ? 'text-purple-300 hover:text-white bg-purple-950/70 hover:bg-purple-600 border-purple-800'
-                : 'text-purple-800 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border-purple-300'
+                ? 'text-emerald-300 hover:text-white bg-emerald-950/60 hover:bg-emerald-700 border-emerald-800'
+                : 'text-emerald-800 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-            <span>Admin Hub</span>
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>Call Closed ({jobCards.length - activeJobs.length})</span>
           </button>
         </div>
       </div>
@@ -289,144 +246,103 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       {/* Main Grid: Active Work Orders + Side Widgets */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
         
-        {/* Left Column: Active Service & Sales Jobs (2 cols wide) */}
-        <div className="lg:col-span-2 space-y-2.5">
-          <div className={`flex items-center justify-between gap-2 pb-2 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-            <div>
-              <h2 className={`text-base font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>Active Service & Sales Jobs</h2>
-              <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>Track device progress and dispatch one-click WhatsApp status updates</p>
-            </div>
-            <button
-              onClick={() => onNavigate('jobs')}
-              className={`flex items-center gap-1 text-xs font-semibold cursor-pointer ${isDark ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'}`}
-            >
-              <span>View All ({jobCards.length})</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {activeJobs.length === 0 ? (
-              <div className={`p-6 text-center rounded-xl border border-dashed text-xs ${
-                isDark ? 'bg-slate-900/40 border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
+        {/* Left Column: Job Card Status Summary (2 cols wide, clickable -> filtered Job Card List) */}
+        <div className="lg:col-span-2 space-y-3">
+          {(() => {
+            const statusSummary = computeActiveJobStatusSummary(jobCards);
+            return (
+              <div className={`p-3.5 sm:p-4 rounded-xl border ${
+                isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200/90 shadow-xs'
               }`}>
-                No active jobs in queue. Click "+ Create Job" to register a device.
-              </div>
-            ) : (
-              activeJobs.slice(0, 5).map((job) => {
-                const statusMeta = statusLabelMap[job.status] || { label: job.status, color: isDark ? 'text-slate-400 bg-slate-900' : 'text-slate-700 bg-slate-100 border-slate-300' };
-                return (
-                  <div
-                    key={job.id}
-                    className={`p-3 rounded-xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3 ${
-                      isDark 
-                        ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700' 
-                        : 'bg-white border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/20 shadow-xs'
+                <div className={`flex items-center justify-between gap-2 pb-3 mb-3 border-b ${
+                  isDark ? 'border-slate-800' : 'border-slate-200'
+                }`}>
+                  <div>
+                    <h2 className={`text-base font-bold flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <span>Job Card Status Summary</span>
+                      <span className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold ${
+                        isDark ? 'bg-blue-950/70 text-blue-300 border border-blue-800' : 'bg-blue-50 text-blue-700 border border-blue-200'
+                      }`}>
+                        {statusSummary.totalActive} Pending
+                      </span>
+                    </h2>
+                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      Click any status to open the filtered Job Card List (excludes Call Closed &amp; Delivered)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => (onOpenJobsByStatus ? onOpenJobsByStatus('all') : onNavigate('job_card_list'))}
+                    className={`flex items-center gap-1 text-xs font-semibold cursor-pointer shrink-0 ${
+                      isDark ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'
                     }`}
                   >
-                    <div className="space-y-1 flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                        <button
-                          type="button"
-                          onClick={() => onShowJob ? onShowJob(job) : onNavigate('jobs')}
-                          className={`font-mono font-bold hover:underline cursor-pointer ${isDark ? 'text-blue-400' : 'text-blue-700'}`}
-                          title="Click to view full job card"
-                        >
-                          {job.jobId}
-                        </button>
-                        <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                        <span className={`font-semibold truncate max-w-[160px] sm:max-w-none ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
-                          {job.customerName}
-                        </span>
-                        {job.customerArea && (
-                          <>
-                            <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                            <span className={`truncate max-w-[120px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{job.customerArea}</span>
-                          </>
-                        )}
-                        <span className={`uppercase text-[10px] tracking-wider font-semibold px-1.5 py-0.5 rounded ${
-                          isDark ? 'bg-slate-800 text-slate-300' : 'bg-blue-50 text-blue-700 border border-blue-200'
-                        }`}>
-                          {job.category}
-                        </span>
-                      </div>
+                    <span>All Active</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
-                      <h3 
-                        onClick={() => onShowJob ? onShowJob(job) : onNavigate('jobs')}
-                        className={`text-sm font-semibold truncate hover:underline cursor-pointer ${isDark ? 'text-white' : 'text-slate-900'}`}
-                        title="Click to view full job card"
-                      >
-                        {job.deviceBrand}
-                      </h3>
-
-                      <p className={`text-xs line-clamp-1 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                        {job.issueDescription}
-                      </p>
-
-                      <div className={`flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
-                        <span>Intake: <strong className={isDark ? 'text-slate-300' : 'text-slate-700'}>{job.intakeDate}</strong></span>
-                        <span>·</span>
-                        <span>Est: <strong className={`font-mono ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>₹{job.estimatedCost.toLocaleString('en-IN')}</strong></span>
-                      </div>
-                    </div>
-
-                    {/* Status & Actions Zone */}
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 shrink-0">
-                      {/* Inline Status Dropdown */}
-                      <select
-                        value={job.status}
-                        onChange={(e) => updateJobCardStatus(job.id, e.target.value as JobStatus)}
-                        className={`h-9 w-full sm:w-auto max-w-full text-xs font-semibold px-2.5 rounded-lg border cursor-pointer ${statusMeta.color}`}
-                      >
-                        <option value="received">Received (Inspection)</option>
-                        <option value="in_process">In Process</option>
-                        <option value="quotation_pending">Quotation Pending</option>
-                        <option value="waiting_parts">Waiting Parts</option>
-                        <option value="customer_approval">Customer Approved</option>
-                        <option value="customer_discussion">Customer Discussion</option>
-                        <option value="work_completed">Work Completed</option>
-                        <option value="billed">Billed</option>
-                        <option value="payment_pending">Payment Pending</option>
-                        <option value="completed">Ready for Pickup</option>
-                        <option value="delivered">Delivered</option>
-                        <option value="hold">On Hold</option>
-                        <option value="other">Other Stage</option>
-                      </select>
-
-                      <div className="grid grid-cols-2 sm:flex items-center gap-1.5">
-                        {/* Show Job Button */}
-                        {onShowJob && (
-                          <button
-                            type="button"
-                            onClick={() => onShowJob(job)}
-                            className="h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-bold rounded-lg text-white bg-blue-600 hover:bg-blue-700 shadow-xs cursor-pointer whitespace-nowrap transition-colors"
-                            title="Show full job card details & markings"
-                          >
-                            <Eye className="w-3.5 h-3.5 shrink-0" />
-                            <span>Show Job</span>
-                          </button>
-                        )}
-
-                        {/* WhatsApp Button */}
-                        <button
-                          onClick={() => onSelectJobForWhatsApp(job)}
-                          className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                            isDark
-                              ? 'text-emerald-400 hover:text-white bg-emerald-950/50 hover:bg-emerald-600 border border-emerald-800/80 hover:border-emerald-500'
-                              : 'text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs'
-                          }`}
-                          title="Open WhatsApp Welcome & Status Dispatcher"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                          <span>WhatsApp</span>
-                        </button>
-                      </div>
-                    </div>
+                {statusSummary.items.length === 0 ? (
+                  <div className={`p-8 text-center rounded-xl border border-dashed text-xs space-y-2 ${
+                    isDark ? 'bg-slate-950/40 border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'
+                  }`}>
+                    <p className="font-medium">No pending Job Cards right now.</p>
+                    <button
+                      type="button"
+                      onClick={onOpenNewJobModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Create Job Card
+                    </button>
                   </div>
-                );
-              })
-            )}
-          </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {statusSummary.items.map(item => {
+                      const meta = statusLabelMap[item.status];
+                      const pct = statusSummary.totalActive > 0
+                        ? Math.round((item.count / statusSummary.totalActive) * 100)
+                        : 0;
+                      return (
+                        <button
+                          key={item.status}
+                          type="button"
+                          onClick={() =>
+                            onOpenJobsByStatus ? onOpenJobsByStatus(item.status) : onNavigate('job_card_list')
+                          }
+                          className={`group p-3.5 rounded-xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                            isDark
+                              ? 'bg-slate-950/70 border-slate-800 hover:border-blue-600/70 hover:bg-slate-800/70'
+                              : 'bg-slate-50/70 border-slate-200 hover:border-blue-400 hover:bg-blue-50/40'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border truncate ${meta?.color || ''}`}>
+                                {item.label}
+                              </span>
+                            </div>
+                            <div className={`text-[11px] mt-1.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                              {pct}% of pending queue · View filtered jobs
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`text-2xl font-bold font-mono tabular-nums ${
+                              isDark ? 'text-white' : 'text-slate-900'
+                            }`}>
+                              {item.count}
+                            </span>
+                            <ChevronRight className={`w-4 h-4 transition-transform group-hover:translate-x-0.5 ${
+                              isDark ? 'text-slate-500 group-hover:text-blue-400' : 'text-slate-400 group-hover:text-blue-600'
+                            }`} />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Right Column: Lead References & Inventory Alerts (1 col wide) */}

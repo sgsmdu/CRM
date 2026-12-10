@@ -1,21 +1,42 @@
 import React, { useState } from 'react';
-import { Menu, Plus, Users, FileSpreadsheet, Sun, Moon, Shield, ShieldAlert, Check, ChevronDown, LogOut } from 'lucide-react';
+import {
+  Menu,
+  Plus,
+  Users,
+  FileSpreadsheet,
+  Sun,
+  Moon,
+  Shield,
+  ShieldAlert,
+  ChevronDown,
+  LogOut,
+  Receipt,
+  Share2,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { NavTab } from './Navbar';
 
 interface HeaderTopBarProps {
   activeTab: NavTab;
+  onNavigate?: (tab: NavTab) => void;
   onOpenMobileMenu: () => void;
   onOpenNewJobModal: () => void;
+  onOpenVendorBillModal?: () => void;
+  onOpenNewCustomerModal?: () => void;
   onOpenGoogleSheetsModal: () => void;
   onOpenGoogleContactsModal?: () => void;
 }
 
 export const HeaderTopBar: React.FC<HeaderTopBarProps> = ({
   activeTab,
+  onNavigate,
   onOpenMobileMenu,
   onOpenNewJobModal,
+  onOpenVendorBillModal,
+  onOpenNewCustomerModal,
   onOpenGoogleSheetsModal,
   onOpenGoogleContactsModal,
 }) => {
@@ -300,6 +321,114 @@ export const HeaderTopBar: React.FC<HeaderTopBarProps> = ({
             <LogOut className="w-4 h-4" />
           </button>
         </div>
+      </div>
+
+      {/* Global Quick Access Shortcuts Strip (accessible across ALL CRM pages) */}
+      <div className={`mt-2 pt-2 border-t flex items-center gap-1.5 overflow-x-auto scrollbar-none ${
+        isDark ? 'border-slate-800/80' : 'border-slate-200/80'
+      }`}>
+        <span className={`text-[10px] font-bold uppercase tracking-wider shrink-0 mr-0.5 hidden sm:inline ${
+          isDark ? 'text-slate-500' : 'text-slate-400'
+        }`}>
+          Quick:
+        </span>
+
+        <button
+          type="button"
+          onClick={onOpenNewJobModal}
+          className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+        >
+          <Plus className="w-3 h-3 shrink-0" />
+          <span>Create Job</span>
+        </button>
+
+        {onOpenVendorBillModal && (
+          <button
+            type="button"
+            onClick={onOpenVendorBillModal}
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              isDark
+                ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                : 'bg-blue-50/80 border-blue-200 text-blue-800 hover:bg-blue-100'
+            }`}
+          >
+            <Receipt className="w-3 h-3 text-blue-500 shrink-0" />
+            <span>Vendor Bill</span>
+          </button>
+        )}
+
+        {onOpenNewCustomerModal && (
+          <button
+            type="button"
+            onClick={onOpenNewCustomerModal}
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              isDark
+                ? 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
+                : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
+            }`}
+          >
+            <Users className="w-3 h-3 text-emerald-500 shrink-0" />
+            <span>Add Customer</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenGoogleSheetsModal}
+          className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+            isDark
+              ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300 hover:bg-emerald-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+          }`}
+        >
+          <FileSpreadsheet className="w-3 h-3 text-emerald-500 shrink-0" />
+          <span>Sheets Sync</span>
+        </button>
+
+        {onNavigate && activeTab !== 'money_flow' && (
+          <button
+            type="button"
+            onClick={() => onNavigate('money_flow')}
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              isDark
+                ? 'bg-amber-950/50 border-amber-800 text-amber-300 hover:bg-amber-900/70'
+                : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+            }`}
+          >
+            <Wallet className="w-3 h-3 text-amber-500 shrink-0" />
+            <span>Money Flow</span>
+          </button>
+        )}
+
+        {onNavigate && activeTab !== 'leads' && (
+          <button
+            type="button"
+            onClick={() => onNavigate('leads')}
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              isDark
+                ? 'bg-sky-950/60 border-sky-800 text-sky-300 hover:bg-sky-900'
+                : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+            }`}
+          >
+            <Share2 className="w-3 h-3 text-sky-500 shrink-0" />
+            <span>Lead Sources</span>
+          </button>
+        )}
+
+        {onNavigate && activeTab !== 'admin' && (
+          <button
+            type="button"
+            onClick={() => onNavigate('admin')}
+            className={`h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              isDark
+                ? 'bg-purple-950/60 border-purple-800 text-purple-300 hover:bg-purple-900'
+                : 'bg-purple-50 border-purple-200 text-purple-800 hover:bg-purple-100'
+            }`}
+          >
+            <ShieldCheck className="w-3 h-3 text-purple-500 shrink-0" />
+            <span>Admin Hub</span>
+          </button>
+        )}
       </div>
     </header>
   );

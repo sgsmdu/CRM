@@ -34,6 +34,8 @@ import type {
   Vendor,
   VendorBill,
   VendorBillItem,
+  VendorPaymentAllocation,
+  VendorPaymentAllocationItem,
   VendorPaymentRecord,
 } from '../types';
 
@@ -2820,5 +2822,662 @@ export function reconcileJobStatusAfterInvoiceChange(
 
   return { nextStatus: previousStatus, changed: false, previousStatus };
 }
+
+// ============================================================================
+// VENDOR MULTI-BILL PAYMENT & VENDOR ADVANCE ALLOCATION ENGINE
+// ============================================================================
+
+export interface RecordVendorMultiPaymentInput {
+  vendorId?: string;
+  vendorName: string;
+  vendorPhone?: string;
+  totalAmount: number;
+  date: string;
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  notes?: string;
+  allocations: { vendorBillId: string; amount: number }[];
+  uniqueSourceKey?: string;
+  createdBy?: string;
+}
+
+/**
+ * Records ONE vendor Money Out transaction (1 CashFlowEntry) and allocates it across
+ * 0, 1, or multiple purchase bills. Any unallocated excess (or full payment when no bills
+ * are selected) is stored as an Available Vendor Advance (`unallocatedAmount`) that can be
+ * allocated to future bills later without deducting Cash/Bank again.
+ */
+export function recordVendorMultiBillPaymentTx(
+  s: LedgerState,
+  vendorPayments: VendorPaymentRecord[],
+  vendorAllocations: VendorPaymentAllocation[],
+  input: RecordVendorMultiPaymentInput
+): {
+  state: LedgerState;
+  vendorPayments: VendorPaymentRecord[];
+  vendorAllocations: VendorPaymentAllocation[];
+  allocation: VendorPaymentAllocation;
+  duplicate: boolean;
+} {
+  const totalAmount = round2(Number(input.totalAmount) || 0);
+  if (totalAmount <= 0) {
+    throw new Error('Vendor payment amount must be greater than zero.');
+  }
+  const cleanVendorName = (input.vendorName || '').trim();
+  if (!cleanVendorName) {
+    throw new Error('Vendor name is required.');
+  }
+  if (input.accountType === 'bank' && !input.bankAccountId) {
+    throw new Error('Bank Account selection is required for Bank/UPI payments.');
+  }
+
+  if (input.uniqueSourceKey) {
+    const existingAlloc = vendorAllocations.find(
+      a => !a.isReversed && a.uniqueSourceKey === input.uniqueSourceKey
+    );
+    if (existingAlloc) {
+      return {
+        state: s,
+        vendorPayments,
+        vendorAllocations,
+        allocation: existingAlloc,
+        duplicate: true,
+      };
+    }
+  }
+
+  const cleanAllocations: VendorPaymentAllocationItem[] = [];
+  let allocatedSum = 0;
+
+  for (const item of input.allocations || []) {
+    const amt = round2(Number(item.amount) || 0);
+    if (amt <= 0) continue;
+    const bill = s.vendorBills.find(b => b.id === item.vendorBillId);
+    if (!bill) {
+      throw new Error('Selected vendor purchase bill was not found.');
+    }
+    const due = Math.max(0, round2((bill.totalAmount || 0) - (bill.paidAmount || 0)));
+    if (amt > due + 0.01) {
+      throw new Error(
+        `Allocated amount ₹${amt.toLocaleString('en-IN')} exceeds balance ₹${due.toLocaleString('en-IN')} on bill ${bill.invoiceNumber}.`
+      );
+    }
+    allocatedSum = round2(allocatedSum + amt);
+    cleanAllocations.push({
+      vendorBillId: bill.id,
+      vendorBillNumber: bill.invoiceNumber,
+      amount: amt,
+    });
+  }
+
+  if (allocatedSum > totalAmount + 0.01) {
+    throw new Error('Allocated bill amounts cannot exceed total paid amount.');
+  }
+
+  const unallocatedAmount = round2(Math.max(0, totalAmount - allocatedSum));
+  const allocId = uid('valloc');
+  const cfId = uid('cf');
+  const dateStr = input.date || todayLocal();
+  const paymentRef = input.transactionRef?.trim() || `VEND-${Date.now().toString().slice(-6)}`;
+  const now = new Date().toISOString();
+
+  const billSummaryText =
+    cleanAllocations.length > 0
+      ? cleanAllocations.map(a => `${a.vendorBillNumber} (₹${a.amount})`).join(', ')
+      : 'Vendor Advance';
+
+  const cfEntry: CashFlowEntry = {
+    id: cfId,
+    date: dateStr,
+    type: 'expense',
+    category: 'Vendor Payment',
+    categoryId: 'mfc-vendor',
+    categoryName: 'Vendor Payment',
+    subcategory: cleanAllocations.length > 0 ? 'Stock Purchase Bill' : 'Vendor Advance',
+    subcategoryId: cleanAllocations.length > 0 ? 'mfc-vendor-stock' : 'mfc-vendor-advance',
+    description: `Vendor Payment: ${cleanVendorName} [${billSummaryText}]${unallocatedAmount > 0 && cleanAllocations.length > 0 ? ` + Vendor Advance ₹${unallocatedAmount}` : ''}`,
+    amount: totalAmount,
+    paymentMode: input.paymentMode,
+    paymentModeChoice: input.paymentModeChoice,
+    accountType: input.accountType,
+    bankAccountId: input.accountType === 'bank' ? input.bankAccountId : undefined,
+    referenceId: cleanAllocations.length === 1 ? cleanAllocations[0].vendorBillId : (input.vendorId || allocId),
+    referenceNumber: paymentRef,
+    payeeOrCustomer: cleanVendorName,
+    vendorId: input.vendorId,
+    vendorBillId: cleanAllocations.length === 1 ? cleanAllocations[0].vendorBillId : undefined,
+    invoiceNumber: cleanAllocations.length === 1 ? cleanAllocations[0].vendorBillNumber : undefined,
+    contactId: input.vendorId,
+    contactType: 'vendor',
+    contactPhone: input.vendorPhone?.trim() || undefined,
+    paymentReason: cleanAllocations.length > 0 ? 'Vendor Payment' : 'Vendor Advance',
+    moneyOutTxType: 'vendor_payment',
+    sourceModule: 'vendor',
+    sourceDocId: allocId,
+    uniqueSourceKey: input.uniqueSourceKey,
+    notes: input.notes?.trim() || undefined,
+    createdBy: input.createdBy || 'CRM User',
+    createdAt: now,
+  };
+
+  const allocMap = new Map<string, number>();
+  cleanAllocations.forEach(a =>
+    allocMap.set(a.vendorBillId, round2((allocMap.get(a.vendorBillId) || 0) + a.amount))
+  );
+
+  const nextBills = s.vendorBills.map(bill => {
+    const addAmt = allocMap.get(bill.id);
+    if (!addAmt) return bill;
+    const newPaid = round2((bill.paidAmount || 0) + addAmt);
+    const pay = normalizePayment(newPaid, bill.totalAmount);
+    return {
+      ...bill,
+      paidAmount: pay.paid,
+      paymentStatus: pay.status === 'unpaid' ? ('pending' as const) : pay.status,
+      paymentMode: input.paymentMode,
+      paymentReference: input.transactionRef?.trim() || bill.paymentReference,
+      paymentDate: dateStr,
+    };
+  });
+
+  const newVendorPaymentRecords: VendorPaymentRecord[] = cleanAllocations.map((a, idx) => ({
+    id: uid(`vpay${idx}`),
+    uniqueSourceKey: input.uniqueSourceKey ? `${input.uniqueSourceKey}:${a.vendorBillId}` : undefined,
+    vendorBillId: a.vendorBillId,
+    vendorBillNumber: a.vendorBillNumber,
+    vendorId: input.vendorId,
+    vendorName: cleanVendorName,
+    amount: a.amount,
+    date: dateStr,
+    paymentMode: input.paymentMode,
+    paymentModeChoice: input.paymentModeChoice,
+    accountType: input.accountType,
+    bankAccountId: input.accountType === 'bank' ? input.bankAccountId : undefined,
+    bankAccountName: input.bankAccountName,
+    transactionRef: input.transactionRef?.trim() || undefined,
+    notes: input.notes?.trim() || undefined,
+    isAdvance: false,
+    allocationId: allocId,
+    cashFlowEntryId: cfId,
+    createdBy: input.createdBy || 'CRM User',
+    createdAt: now,
+  }));
+
+  const allocation: VendorPaymentAllocation = {
+    id: allocId,
+    uniqueSourceKey: input.uniqueSourceKey,
+    vendorId: input.vendorId,
+    vendorName: cleanVendorName,
+    vendorPhone: input.vendorPhone?.trim() || undefined,
+    totalAmount,
+    allocatedTotal: allocatedSum,
+    unallocatedAmount,
+    date: dateStr,
+    paymentMode: input.paymentMode,
+    paymentModeChoice: input.paymentModeChoice,
+    accountType: input.accountType,
+    bankAccountId: input.accountType === 'bank' ? input.bankAccountId : undefined,
+    bankAccountName: input.bankAccountName,
+    transactionRef: input.transactionRef?.trim() || undefined,
+    notes: input.notes?.trim() || undefined,
+    allocations: cleanAllocations,
+    cashFlowEntryId: cfId,
+    createdBy: input.createdBy || 'CRM User',
+    createdAt: now,
+  };
+
+  return {
+    state: {
+      ...s,
+      vendorBills: nextBills,
+      cashFlow: [cfEntry, ...s.cashFlow],
+    },
+    vendorPayments: [...newVendorPaymentRecords, ...vendorPayments],
+    vendorAllocations: [allocation, ...vendorAllocations],
+    allocation,
+    duplicate: false,
+  };
+}
+
+export interface AvailableVendorAdvanceOption {
+  allocationId: string;
+  vendorId?: string;
+  vendorName: string;
+  date: string;
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  notes?: string;
+  originalAmount: number;
+  alreadyAllocated: number;
+  availableAmount: number;
+}
+
+const normVendorName = (name?: string) => (name || '').trim().toLowerCase();
+
+export function getAvailableVendorAdvances(
+  vendorAllocations: VendorPaymentAllocation[],
+  query: { vendorId?: string; vendorName?: string }
+): AvailableVendorAdvanceOption[] {
+  const qName = normVendorName(query.vendorName);
+  return vendorAllocations
+    .filter(a => {
+      if (a.isReversed) return false;
+      const avail = round2(Math.max(0, Number(a.unallocatedAmount) || 0));
+      if (avail <= 0.009) return false;
+      const matchId = Boolean(query.vendorId && a.vendorId && a.vendorId === query.vendorId);
+      const matchName = Boolean(qName && normVendorName(a.vendorName) === qName);
+      return matchId || matchName;
+    })
+    .map(a => ({
+      allocationId: a.id,
+      vendorId: a.vendorId,
+      vendorName: a.vendorName,
+      date: a.date,
+      paymentMode: a.paymentMode,
+      paymentModeChoice: a.paymentModeChoice,
+      accountType: a.accountType,
+      bankAccountId: a.bankAccountId,
+      bankAccountName: a.bankAccountName,
+      transactionRef: a.transactionRef,
+      notes: a.notes,
+      originalAmount: round2(Number(a.totalAmount) || 0),
+      alreadyAllocated: round2(Number(a.allocatedTotal) || 0),
+      availableAmount: round2(Math.max(0, Number(a.unallocatedAmount) || 0)),
+    }))
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+}
+
+export interface AllocateVendorAdvanceToBillsInput {
+  vendorId?: string;
+  vendorName: string;
+  sourceAllocationId?: string;
+  billAllocations: { vendorBillId: string; amount: number }[];
+  createdBy?: string;
+}
+
+/**
+ * Allocates existing Vendor Advance credit onto 1 or multiple vendor purchase bills.
+ * Creates ZERO new CashFlowEntry records — Cash/Bank is NEVER deducted a second time.
+ */
+export function allocateVendorAdvanceToBillsTx(
+  s: LedgerState,
+  vendorPayments: VendorPaymentRecord[],
+  vendorAllocations: VendorPaymentAllocation[],
+  input: AllocateVendorAdvanceToBillsInput
+): {
+  state: LedgerState;
+  vendorPayments: VendorPaymentRecord[];
+  vendorAllocations: VendorPaymentAllocation[];
+  createdRecords: VendorPaymentRecord[];
+  totalAllocated: number;
+} {
+  if (!input.billAllocations || input.billAllocations.length === 0) {
+    return {
+      state: s,
+      vendorPayments,
+      vendorAllocations,
+      createdRecords: [],
+      totalAllocated: 0,
+    };
+  }
+
+  let nextBills = [...s.vendorBills];
+  let nextPayments = [...vendorPayments];
+  let nextAllocations = [...vendorAllocations];
+  const createdRecords: VendorPaymentRecord[] = [];
+  let totalAllocated = 0;
+  const now = new Date().toISOString();
+
+  for (const req of input.billAllocations) {
+    let wantAmt = round2(Math.max(0, Number(req.amount) || 0));
+    if (wantAmt <= 0.009) continue;
+
+    const billIdx = nextBills.findIndex(b => b.id === req.vendorBillId);
+    if (billIdx === -1) continue;
+    const bill = nextBills[billIdx];
+    let billDue = round2(Math.max(0, (Number(bill.totalAmount) || 0) - (Number(bill.paidAmount) || 0)));
+    if (billDue <= 0.009) continue;
+
+    let remainingForBill = round2(Math.min(wantAmt, billDue));
+
+    // Find eligible source advances (either specific sourceAllocationId or FIFO for vendor)
+    const eligibleAdvances = getAvailableVendorAdvances(nextAllocations, {
+      vendorId: input.vendorId || bill.vendorId,
+      vendorName: input.vendorName || bill.vendorName,
+    }).filter(a => !input.sourceAllocationId || a.allocationId === input.sourceAllocationId);
+
+    let appliedToThisBill = 0;
+    let lastSource: VendorPaymentAllocation | undefined;
+
+    for (const adv of eligibleAdvances) {
+      if (remainingForBill <= 0.009) break;
+      const srcIdx = nextAllocations.findIndex(a => a.id === adv.allocationId);
+      if (srcIdx === -1) continue;
+      const src = nextAllocations[srcIdx];
+      const avail = round2(Math.max(0, Number(src.unallocatedAmount) || 0));
+      if (avail <= 0.009) continue;
+
+      const applyAmt = round2(Math.min(remainingForBill, avail));
+      if (applyAmt <= 0.009) continue;
+
+      const vpRec: VendorPaymentRecord = {
+        id: uid('vpay-adv'),
+        uniqueSourceKey: `vadvalloc:${src.id}:${bill.id}:${Date.now()}:${createdRecords.length}`,
+        vendorBillId: bill.id,
+        vendorBillNumber: bill.invoiceNumber,
+        vendorId: bill.vendorId || src.vendorId,
+        vendorName: bill.vendorName || src.vendorName,
+        amount: applyAmt,
+        date: src.date,
+        paymentMode: src.paymentMode,
+        paymentModeChoice: src.paymentModeChoice,
+        accountType: src.accountType,
+        bankAccountId: src.accountType === 'bank' ? src.bankAccountId : undefined,
+        bankAccountName: src.bankAccountName,
+        transactionRef: src.transactionRef,
+        notes: `Vendor Advance adjusted from ${src.transactionRef || src.date}${src.notes ? ` (${src.notes})` : ''}`,
+        isAdvance: true,
+        isAdvanceAllocation: true,
+        sourceAdvanceId: src.id,
+        allocationId: src.id,
+        cashFlowEntryId: src.cashFlowEntryId,
+        createdBy: input.createdBy || 'CRM User',
+        createdAt: now,
+      };
+
+      createdRecords.push(vpRec);
+      nextPayments = [vpRec, ...nextPayments];
+
+      nextAllocations[srcIdx] = {
+        ...src,
+        allocatedTotal: round2((Number(src.allocatedTotal) || 0) + applyAmt),
+        unallocatedAmount: round2(Math.max(0, avail - applyAmt)),
+        allocations: [
+          ...(src.allocations || []),
+          {
+            vendorBillId: bill.id,
+            vendorBillNumber: bill.invoiceNumber,
+            amount: applyAmt,
+          },
+        ],
+      };
+
+      appliedToThisBill = round2(appliedToThisBill + applyAmt);
+      remainingForBill = round2(remainingForBill - applyAmt);
+      totalAllocated = round2(totalAllocated + applyAmt);
+      lastSource = src;
+    }
+
+    if (appliedToThisBill > 0.009) {
+      const newPaid = round2((Number(bill.paidAmount) || 0) + appliedToThisBill);
+      const pay = normalizePayment(newPaid, bill.totalAmount);
+      nextBills[billIdx] = {
+        ...bill,
+        paidAmount: pay.paid,
+        paymentStatus: pay.status === 'unpaid' ? ('pending' as const) : pay.status,
+        paymentMode: bill.paymentMode || lastSource?.paymentMode,
+        paymentDate: bill.paymentDate || lastSource?.date,
+      };
+    }
+  }
+
+  return {
+    state: {
+      ...s,
+      vendorBills: nextBills,
+      // CashFlow intentionally UNCHANGED: no duplicate Money Out!
+    },
+    vendorPayments: nextPayments,
+    vendorAllocations: nextAllocations,
+    createdRecords,
+    totalAllocated,
+  };
+}
+
+/**
+ * Allocates existing Customer Advance credits across 1 or multiple invoices in a single step.
+ * Creates ZERO new CashFlowEntry records — Cash/Bank is NEVER credited a second time.
+ */
+export function allocateCustomerAdvancesToMultipleInvoicesTx(
+  s: LedgerState,
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[],
+  input: {
+    customerId?: string;
+    customerPhone?: string;
+    invoiceAllocations: { invoiceId: string; amount: number }[];
+    createdBy?: string;
+  }
+): {
+  state: LedgerState;
+  invoicePayments: InvoicePaymentRecord[];
+  customerAllocations: CustomerPaymentAllocation[];
+  createdRecords: InvoicePaymentRecord[];
+  totalAllocated: number;
+} {
+  let currState = s;
+  let currPayments = invoicePayments;
+  let currAllocations = customerAllocations;
+  const allCreated: InvoicePaymentRecord[] = [];
+  let totalAllocated = 0;
+
+  for (const req of input.invoiceAllocations || []) {
+    let wantAmt = round2(Math.max(0, Number(req.amount) || 0));
+    if (wantAmt <= 0.009) continue;
+
+    const inv = currState.invoices.find(i => i.id === req.invoiceId);
+    if (!inv || inv.status === 'cancelled') continue;
+
+    const availableList = getAvailableAdvancesForJobOrCustomer(currPayments, currAllocations, {
+      jobCardId: inv.jobCardId,
+      customerId: input.customerId || inv.customerId,
+      customerPhone: input.customerPhone || inv.customerPhone,
+    });
+
+    const requests: AdvanceAllocationRequest[] = [];
+    let left = wantAmt;
+    for (const adv of availableList) {
+      if (left <= 0.009) break;
+      const take = round2(Math.min(left, adv.availableAmount));
+      if (take <= 0.009) continue;
+      requests.push({ sourceType: adv.sourceType, sourceId: adv.sourceId, amount: take });
+      left = round2(left - take);
+    }
+
+    if (requests.length === 0) continue;
+
+    const stepRes = allocateAdvancesToInvoiceTx(currState, currPayments, currAllocations, {
+      invoiceId: inv.id,
+      allocations: requests,
+      createdBy: input.createdBy,
+    });
+
+    currState = stepRes.state;
+    currPayments = stepRes.invoicePayments;
+    currAllocations = stepRes.customerAllocations;
+    allCreated.push(...stepRes.createdRecords);
+    totalAllocated = round2(totalAllocated + stepRes.totalAllocated);
+  }
+
+  return {
+    state: currState,
+    invoicePayments: currPayments,
+    customerAllocations: currAllocations,
+    createdRecords: allCreated,
+    totalAllocated,
+  };
+}
+
+export interface VendorLedgerSummary {
+  totalPurchaseBills: number;
+  totalPaid: number;
+  totalOutstanding: number;
+  availableAdvance: number;
+  pendingBills: VendorBill[];
+}
+
+export function getVendorLedgerSummary(
+  query: { vendorId?: string; vendorName?: string },
+  vendorBills: VendorBill[],
+  vendorAllocations: VendorPaymentAllocation[]
+): VendorLedgerSummary {
+  const qName = normVendorName(query.vendorName);
+  const matchingBills = vendorBills.filter(b => {
+    const byId = Boolean(query.vendorId && b.vendorId && b.vendorId === query.vendorId);
+    const byName = Boolean(qName && normVendorName(b.vendorName) === qName);
+    return byId || byName;
+  });
+
+  const totalPurchaseBills = round2(
+    matchingBills.reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0)
+  );
+  const totalPaid = round2(
+    matchingBills.reduce((sum, b) => sum + (Number(b.paidAmount) || 0), 0)
+  );
+  const pendingBills = matchingBills
+    .filter(b => round2((Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)) > 0.01)
+    .sort((a, b) => (a.invoiceDate || '').localeCompare(b.invoiceDate || ''));
+
+  const totalOutstanding = round2(
+    pendingBills.reduce((sum, b) => sum + Math.max(0, (Number(b.totalAmount) || 0) - (Number(b.paidAmount) || 0)), 0)
+  );
+
+  const availableAdvance = round2(
+    getAvailableVendorAdvances(vendorAllocations, query).reduce((sum, a) => sum + a.availableAmount, 0)
+  );
+
+  return {
+    totalPurchaseBills,
+    totalPaid,
+    totalOutstanding,
+    availableAdvance,
+    pendingBills,
+  };
+}
+
+export interface CustomerLedgerSummary {
+  totalInvoiced: number;
+  totalPaid: number;
+  totalPending: number;
+  availableAdvance: number;
+  pendingInvoices: Invoice[];
+}
+
+export function getCustomerLedgerSummary(
+  query: { customerId?: string; customerPhone?: string; customerName?: string },
+  invoices: Invoice[],
+  invoicePayments: InvoicePaymentRecord[],
+  customerAllocations: CustomerPaymentAllocation[]
+): CustomerLedgerSummary {
+  const qPhone = normalizePhoneTail10(query.customerPhone);
+  const qName = normVendorName(query.customerName);
+
+  const matchingInvoices = invoices.filter(inv => {
+    if (inv.type !== 'invoice' || inv.status === 'cancelled') return false;
+    const byId = Boolean(query.customerId && inv.customerId && inv.customerId === query.customerId);
+    const byPhone = Boolean(qPhone && normalizePhoneTail10(inv.customerPhone) === qPhone);
+    const byName = Boolean(!query.customerId && !qPhone && qName && normVendorName(inv.customerName) === qName);
+    return byId || byPhone || byName;
+  });
+
+  const totalInvoiced = round2(
+    matchingInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0)
+  );
+  const totalPaid = round2(
+    matchingInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0)
+  );
+  const pendingInvoices = matchingInvoices
+    .filter(inv => round2((Number(inv.grandTotal) || 0) - (Number(inv.paidAmount) || 0)) > 0.01)
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+  const totalPending = round2(
+    pendingInvoices.reduce((sum, inv) => sum + Math.max(0, (Number(inv.grandTotal) || 0) - (Number(inv.paidAmount) || 0)), 0)
+  );
+
+  const availableAdvance = round2(
+    getAvailableAdvancesForJobOrCustomer(invoicePayments, customerAllocations, {
+      customerId: query.customerId,
+      customerPhone: query.customerPhone,
+    }).reduce((sum, a) => sum + a.availableAmount, 0)
+  );
+
+  return {
+    totalInvoiced,
+    totalPaid,
+    totalPending,
+    availableAdvance,
+    pendingInvoices,
+  };
+}
+
+// ============================================================================
+// COMMAND CENTER ACTIVE JOB CARD STATUS SUMMARY (EXCLUDING CALL CLOSED)
+// ============================================================================
+
+export const ACTIVE_JOB_STATUS_LABELS: Record<Exclude<JobStatus, 'delivered'>, string> = {
+  received: 'Received (Inspection)',
+  in_process: 'In Process',
+  quotation_pending: 'Quotation Pending',
+  waiting_parts: 'Waiting for Parts',
+  customer_approval: 'Customer Approved',
+  customer_discussion: 'Customer Discussion',
+  work_completed: 'Work Completed',
+  billed: 'Billed',
+  payment_pending: 'Payment Pending',
+  pickup_ready: 'Pickup Ready',
+  completed: 'Ready for Delivery',
+  hold: 'On Hold',
+  other: 'Other Stage',
+};
+
+export interface JobStatusSummaryItem {
+  status: Exclude<JobStatus, 'delivered'>;
+  label: string;
+  count: number;
+}
+
+/**
+ * Computes pending Job Card counts grouped by active status.
+ * - Strictly excludes `delivered` (Call Closed & Delivered).
+ * - Hides zero-count statuses.
+ * - Sorted by count descending for instant operational visibility.
+ */
+export function computeActiveJobStatusSummary(jobCards: JobCard[]): {
+  totalActive: number;
+  items: JobStatusSummaryItem[];
+} {
+  const counts = new Map<Exclude<JobStatus, 'delivered'>, number>();
+  let totalActive = 0;
+
+  for (const job of jobCards) {
+    if (!job || job.status === 'delivered') continue;
+    const statusKey = (
+      job.status in ACTIVE_JOB_STATUS_LABELS ? job.status : 'other'
+    ) as Exclude<JobStatus, 'delivered'>;
+    counts.set(statusKey, (counts.get(statusKey) || 0) + 1);
+    totalActive += 1;
+  }
+
+  const items: JobStatusSummaryItem[] = Array.from(counts.entries())
+    .filter(([, count]) => count > 0)
+    .map(([status, count]) => ({
+      status,
+      label: ACTIVE_JOB_STATUS_LABELS[status],
+      count,
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  return { totalActive, items };
+}
+
+
 
 

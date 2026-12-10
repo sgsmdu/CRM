@@ -35,7 +35,8 @@ import {
   Save,
   MessageSquare,
   RotateCcw,
-  Wallet
+  Wallet,
+  Share2
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import {
@@ -59,6 +60,8 @@ import {
   SGS_THEMES, 
   PANDIYAN_THEMES 
 } from '../utils/brandAssets';
+import { PdfWhatsAppShareModal } from './PdfWhatsAppShareModal';
+import { buildInvoiceWhatsAppMessage, buildQuotationWhatsAppMessage } from '../utils/pdfShare';
 import { 
   calculateFromInclusiveRate, 
   calculateFromBaseRate, 
@@ -132,6 +135,7 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
   const [viewingInvoice, setViewingInvoice] = useState<Invoice | null>(null);
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
   const [printableInvoice, setPrintableInvoice] = useState<Invoice | null>(null);
+  const [isInvoicePdfShareOpen, setIsInvoicePdfShareOpen] = useState(false);
   const [zoomedBillPhoto, setZoomedBillPhoto] = useState<string | null>(null);
   const [confirmConvertModal, setConfirmConvertModal] = useState<Invoice | null>(null);
   const [convertToast, setConvertToast] = useState<string | null>(null);
@@ -1792,13 +1796,30 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
                               </button>
 
                               <button
-                                onClick={() => setPrintableInvoice(inv)}
+                                onClick={() => {
+                                  setIsInvoicePdfShareOpen(false);
+                                  setPrintableInvoice(inv);
+                                }}
                                 className={`p-1.5 text-xs rounded transition-colors cursor-pointer ${
                                   isDark ? 'text-slate-400 hover:text-white hover:bg-slate-800' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                                 }`}
                                 title="Print Slip"
                               >
                                 <Printer className="w-4 h-4" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPrintableInvoice(inv);
+                                  setIsInvoicePdfShareOpen(true);
+                                }}
+                                className={`p-1.5 text-xs rounded transition-colors cursor-pointer ${
+                                  isDark ? 'text-emerald-400 hover:bg-slate-800' : 'text-emerald-600 hover:bg-emerald-50'
+                                }`}
+                                title="Share A4 PDF on WhatsApp"
+                              >
+                                <Share2 className="w-4 h-4" />
                               </button>
 
                               {isInvoice && !isCancelled && Acc.amountDue(inv) > 0 && (
@@ -2410,10 +2431,24 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
 
                 <button
                   type="button"
-                  onClick={() => setPrintableInvoice(liveViewingInvoice)}
+                  onClick={() => {
+                    setIsInvoicePdfShareOpen(false);
+                    setPrintableInvoice(liveViewingInvoice);
+                  }}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" /> Print Voucher Slip
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintableInvoice(liveViewingInvoice);
+                    setIsInvoicePdfShareOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer shadow-xs"
+                >
+                  <Share2 className="w-3.5 h-3.5" /> Share PDF
                 </button>
 
                 {liveViewingInvoice.type === 'quotation' && liveViewingInvoice.status !== 'cancelled' && (
@@ -4138,14 +4173,29 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
             <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
               {printableInvoice.type === 'quotation' ? 'Quotation' : 'Bill / Invoice'} Print Preview ({printableInvoice.invoiceNumber})
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
+                type="button"
+                onClick={() => setIsInvoicePdfShareOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer shadow-xs"
+              >
+                <Share2 className="w-3.5 h-3.5" /> Share PDF
+              </button>
+              <button
+                type="button"
                 onClick={() => window.print()}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer shadow-xs"
               >
                 <Printer className="w-3.5 h-3.5" /> Print A4 / Save PDF
               </button>
-              <button onClick={() => setPrintableInvoice(null)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsInvoicePdfShareOpen(false);
+                  setPrintableInvoice(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -4549,6 +4599,40 @@ export const BillingCashFlow: React.FC<BillingCashFlowProps> = ({ initialJobId, 
         </div>
       </div>
     )}
+
+    {printableInvoice && (() => {
+      const liveCustomer = printableInvoice.customerId
+        ? customers.find(c => c.id === printableInvoice.customerId)
+        : customers.find(c => c.name.trim().toLowerCase() === (printableInvoice.customerName || '').trim().toLowerCase());
+      const resolvedPhone = liveCustomer?.phone || printableInvoice.customerPhone || '';
+      const billAmt = Number(printableInvoice.grandTotal) || 0;
+      const paidAmt = Number(printableInvoice.paidAmount) || 0;
+      const pendingAmt = Acc.amountDue(printableInvoice);
+      const isQuote = printableInvoice.type === 'quotation';
+      return (
+        <PdfWhatsAppShareModal
+          isOpen={isInvoicePdfShareOpen}
+          onClose={() => setIsInvoicePdfShareOpen(false)}
+          documentType={isQuote ? 'quotation' : 'invoice'}
+          documentNumber={printableInvoice.invoiceNumber}
+          customerName={liveCustomer?.name || printableInvoice.customerName}
+          initialPhone={resolvedPhone}
+          initialMessage={
+            isQuote
+              ? buildQuotationWhatsAppMessage()
+              : buildInvoiceWhatsAppMessage({
+                  invoiceNumber: printableInvoice.invoiceNumber,
+                  billAmount: billAmt,
+                  paidAmount: paidAmt,
+                  pendingAmount: pendingAmt,
+                })
+          }
+          suggestedFileName={`SGS_${isQuote ? 'Quotation' : 'Invoice'}_${printableInvoice.invoiceNumber}.pdf`}
+          getPrintElement={() => document.getElementById('invoiceSlip')}
+          isDark={isDark}
+        />
+      );
+    })()}
     </>
   );
 };

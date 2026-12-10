@@ -38,6 +38,7 @@ import {
   InvoicePaymentRecord,
   CustomerPaymentAllocation,
   VendorPaymentRecord,
+  VendorPaymentAllocation,
   PaymentAccountType,
   PaymentModeChoice,
   LoanAccount,
@@ -236,6 +237,7 @@ interface SgsContextType {
   invoicePayments: InvoicePaymentRecord[];
   vendorPayments: VendorPaymentRecord[];
   customerPaymentAllocations: CustomerPaymentAllocation[];
+  vendorPaymentAllocations: VendorPaymentAllocation[];
   recordInvoicePayment: (
     input: Omit<Acc.RecordInvoicePaymentInput, 'createdBy'>
   ) => { success: boolean; record?: InvoicePaymentRecord; duplicate?: boolean; error?: string };
@@ -243,9 +245,20 @@ interface SgsContextType {
   recordCustomerMultiInvoicePayment: (
     input: Omit<Acc.RecordCustomerMultiPaymentInput, 'createdBy'>
   ) => { success: boolean; allocation?: CustomerPaymentAllocation; duplicate?: boolean; error?: string };
+  allocateCustomerAdvancesToMultipleInvoices: (input: {
+    customerId?: string;
+    customerPhone?: string;
+    invoiceAllocations: { invoiceId: string; amount: number }[];
+  }) => { success: boolean; totalAllocated: number; error?: string };
   recordVendorBillPayment: (
     input: Omit<Acc.RecordVendorPaymentInput, 'createdBy'>
   ) => { success: boolean; record?: VendorPaymentRecord; duplicate?: boolean; error?: string };
+  recordVendorMultiBillPayment: (
+    input: Omit<Acc.RecordVendorMultiPaymentInput, 'createdBy'>
+  ) => { success: boolean; allocation?: VendorPaymentAllocation; duplicate?: boolean; error?: string };
+  allocateVendorAdvanceToBills: (
+    input: Omit<Acc.AllocateVendorAdvanceToBillsInput, 'createdBy'>
+  ) => { success: boolean; totalAllocated: number; error?: string };
 
   // Money Flow & Bank Accounts
   bankAccounts: BankAccount[];
@@ -642,6 +655,16 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const stored = localStorage.getItem(`${STORAGE_KEY}_customer_allocations`);
       const raw: CustomerPaymentAllocation[] = stored ? JSON.parse(stored) : [];
       return Array.isArray(raw) ? deduplicateById(raw, 'allocpay') : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [vendorPaymentAllocations, setVendorPaymentAllocations] = useState<VendorPaymentAllocation[]>(() => {
+    try {
+      const stored = localStorage.getItem(`${STORAGE_KEY}_vendor_allocations`);
+      const raw: VendorPaymentAllocation[] = stored ? JSON.parse(stored) : [];
+      return Array.isArray(raw) ? deduplicateById(raw, 'valloc') : [];
     } catch {
       return [];
     }
@@ -1214,6 +1237,7 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useCollectionSync('invoice_payments', invoicePayments, setInvoicePayments, syncOn);
   useCollectionSync('vendor_payments', vendorPayments, setVendorPayments, syncOn);
   useCollectionSync('customer_payment_allocations', customerPaymentAllocations, setCustomerPaymentAllocations, syncOn);
+  useCollectionSync('vendor_payment_allocations', vendorPaymentAllocations, setVendorPaymentAllocations, syncOn);
   useCollectionSync('lead_sources', leadSources, setLeadSources, syncOn);
   useCollectionSync('vendors', vendors, setVendors, syncOn);
   useCollectionSync('employees', employees, setEmployees, syncOn);
@@ -1337,6 +1361,14 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Failed to save customer allocations to localStorage', e);
     }
   }, [customerPaymentAllocations]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}_vendor_allocations`, JSON.stringify(vendorPaymentAllocations));
+    } catch (e) {
+      console.warn('Failed to save vendor allocations to localStorage', e);
+    }
+  }, [vendorPaymentAllocations]);
 
   useEffect(() => {
     try {
@@ -2566,6 +2598,91 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: true, record: res.record, duplicate: res.duplicate };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Vendor payment could not be recorded' };
+    }
+  };
+
+  const recordVendorMultiBillPayment = (
+    input: Omit<Acc.RecordVendorMultiPaymentInput, 'createdBy'>
+  ): { success: boolean; allocation?: VendorPaymentAllocation; duplicate?: boolean; error?: string } => {
+    try {
+      const prev = getLedger();
+      const res = Acc.recordVendorMultiBillPaymentTx(prev, vendorPayments, vendorPaymentAllocations, {
+        ...input,
+        createdBy: currentUserEmail || 'CRM User',
+      });
+      if (!res.duplicate) {
+        commitLedger(res.state, prev);
+        setVendorPayments(res.vendorPayments);
+        setVendorPaymentAllocations(res.vendorAllocations);
+      }
+      return { success: true, allocation: res.allocation, duplicate: res.duplicate };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Vendor multi-bill payment failed' };
+    }
+  };
+
+  const allocateVendorAdvanceToBills = (
+    input: Omit<Acc.AllocateVendorAdvanceToBillsInput, 'createdBy'>
+  ): { success: boolean; totalAllocated: number; error?: string } => {
+    try {
+      const prev = getLedger();
+      const res = Acc.allocateVendorAdvanceToBillsTx(prev, vendorPayments, vendorPaymentAllocations, {
+        ...input,
+        createdBy: currentUserEmail || 'CRM User',
+      });
+      if (res.totalAllocated <= 0) {
+        return {
+          success: false,
+          totalAllocated: 0,
+          error: 'No available vendor advance could be applied to the selected bills.',
+        };
+      }
+      commitLedger(res.state, prev);
+      setVendorPayments(res.vendorPayments);
+      setVendorPaymentAllocations(res.vendorAllocations);
+      return { success: true, totalAllocated: res.totalAllocated };
+    } catch (err: any) {
+      return { success: false, totalAllocated: 0, error: err?.message || 'Vendor advance allocation failed' };
+    }
+  };
+
+  const allocateCustomerAdvancesToMultipleInvoices = (input: {
+    customerId?: string;
+    customerPhone?: string;
+    invoiceAllocations: { invoiceId: string; amount: number }[];
+  }): { success: boolean; totalAllocated: number; error?: string } => {
+    try {
+      const prev = getLedger();
+      const res = Acc.allocateCustomerAdvancesToMultipleInvoicesTx(
+        prev,
+        invoicePayments,
+        customerPaymentAllocations,
+        {
+          ...input,
+          createdBy: currentUserEmail || 'CRM User',
+        }
+      );
+      if (res.totalAllocated <= 0) {
+        return {
+          success: false,
+          totalAllocated: 0,
+          error: 'No available customer advance could be applied to the selected invoices.',
+        };
+      }
+      commitLedger(res.state, prev);
+      setInvoicePayments(res.invoicePayments);
+      setCustomerPaymentAllocations(res.customerAllocations);
+      input.invoiceAllocations.forEach(item => {
+        const updated = res.state.invoices.find(i => i.id === item.invoiceId);
+        if (updated) {
+          saveInvoiceToFirestore(updated).catch(err =>
+            console.warn('Could not sync invoice after multi-invoice advance allocation:', err)
+          );
+        }
+      });
+      return { success: true, totalAllocated: res.totalAllocated };
+    } catch (err: any) {
+      return { success: false, totalAllocated: 0, error: err?.message || 'Customer advance allocation failed' };
     }
   };
 
@@ -4152,6 +4269,7 @@ Please update your diagnostic notes and call status upon inspection.
       invoicePayments,
       vendorPayments,
       customerPaymentAllocations,
+      vendorPaymentAllocations,
       loans,
       loanPayments,
       recurringExpenses,
@@ -4197,6 +4315,7 @@ Please update your diagnostic notes and call status upon inspection.
       if (parsed.invoicePayments && Array.isArray(parsed.invoicePayments)) setInvoicePayments(parsed.invoicePayments);
       if (parsed.vendorPayments && Array.isArray(parsed.vendorPayments)) setVendorPayments(parsed.vendorPayments);
       if (parsed.customerPaymentAllocations && Array.isArray(parsed.customerPaymentAllocations)) setCustomerPaymentAllocations(parsed.customerPaymentAllocations);
+      if (parsed.vendorPaymentAllocations && Array.isArray(parsed.vendorPaymentAllocations)) setVendorPaymentAllocations(parsed.vendorPaymentAllocations);
       if (parsed.loans && Array.isArray(parsed.loans)) setLoans(parsed.loans);
       if (parsed.loanPayments && Array.isArray(parsed.loanPayments)) setLoanPayments(parsed.loanPayments);
       if (parsed.recurringExpenses && Array.isArray(parsed.recurringExpenses)) setRecurringExpenses(parsed.recurringExpenses);
@@ -4427,10 +4546,14 @@ Please update your diagnostic notes and call status upon inspection.
         invoicePayments,
         vendorPayments,
         customerPaymentAllocations,
+        vendorPaymentAllocations,
         recordInvoicePayment,
         reverseInvoicePayment,
         recordCustomerMultiInvoicePayment,
+        allocateCustomerAdvancesToMultipleInvoices,
         recordVendorBillPayment,
+        recordVendorMultiBillPayment,
+        allocateVendorAdvanceToBills,
         addBankAccount,
         updateBankAccount,
         deleteBankAccount,

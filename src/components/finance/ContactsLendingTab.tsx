@@ -16,29 +16,36 @@ import {
   Trash2,
   Landmark,
   Coins,
+  MessageCircle,
+  BookOpen,
+  ExternalLink,
 } from 'lucide-react';
 import { useSgs } from '../../context/SgsContext';
 import {
   ContactType,
+  LendingCollectionFrequency,
   LendingInterestType,
   MoneyLentRecord,
   PaymentAccountType,
   PaymentModeChoice,
 } from '../../types';
-import { todayLocal } from '../../utils/accounting';
+import { round2, todayLocal } from '../../utils/accounting';
 import {
   formatAccountLabel,
   mapChoiceToPaymentMode,
   validatePaymentAccountSelection,
 } from '../../utils/moneyFlow';
 import {
+  buildDailyCollectionWhatsAppMessage,
   buildPersonWiseLedger,
   buildUnifiedContacts,
   CONTACT_TYPE_LABELS,
   LOAN_GIVEN_REASONS,
   PersonLedgerSummary,
 } from '../../utils/moneyLending';
+import { buildWhatsAppWebUrl, formatWhatsAppPhone } from '../../utils/pdfShare';
 import { PaymentAccountSelector } from '../PaymentAccountSelector';
+import { SearchableContactPicker } from '../SearchableContactPicker';
 
 interface ContactsLendingTabProps {
   onShowToast?: (msg: string) => void;
@@ -94,12 +101,17 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
   const [isGiveLoanOpen, setIsGiveLoanOpen] = useState(false);
   const [loanContactMode, setLoanContactMode] = useState<'existing' | 'new' | 'direct'>('existing');
   const [selectedUnifiedId, setSelectedUnifiedId] = useState('');
+  const [selectedUnifiedSource, setSelectedUnifiedSource] = useState<'customer' | 'vendor' | 'employee' | 'money_contact' | undefined>(undefined);
   const [directPersonName, setDirectPersonName] = useState('');
   const [directPersonPhone, setDirectPersonPhone] = useState('');
   const [directPersonType, setDirectPersonType] = useState<ContactType>('friend');
   const [loanAmount, setLoanAmount] = useState<string>('');
   const [loanDate, setLoanDate] = useState(() => todayLocal());
   const [loanExpectedReturn, setLoanExpectedReturn] = useState('');
+  const [loanCollectionFrequency, setLoanCollectionFrequency] = useState<LendingCollectionFrequency>('daily');
+  const [loanDailyTarget, setLoanDailyTarget] = useState<string>('500');
+  const [loanCollectionMethod, setLoanCollectionMethod] = useState<string>('Daily Collection');
+  const [loanStartDate, setLoanStartDate] = useState(() => todayLocal());
   const [loanInterestType, setLoanInterestType] = useState<LendingInterestType>('none');
   const [loanInterestRate, setLoanInterestRate] = useState<string>('');
   const [loanInterestAmount, setLoanInterestAmount] = useState<string>('');
@@ -114,20 +126,25 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
   const [loanRef, setLoanRef] = useState('');
   const [loanErr, setLoanErr] = useState<string | null>(null);
 
-  // Receive Loan Return Modal
+  // Receive Loan Return / Collect Money Modal
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
   const [returnLoanId, setReturnLoanId] = useState('');
   const [returnPrincipal, setReturnPrincipal] = useState<string>('');
   const [returnInterest, setReturnInterest] = useState<string>('');
   const [returnDate, setReturnDate] = useState(() => todayLocal());
-  const [returnModeChoice, setReturnModeChoice] = useState<PaymentModeChoice>('upi');
-  const [returnAccountType, setReturnAccountType] = useState<PaymentAccountType>(() =>
-    bankAccounts.length > 0 ? 'bank' : 'cash'
-  );
+  const [returnModeChoice, setReturnModeChoice] = useState<PaymentModeChoice>('cash');
+  const [returnAccountType, setReturnAccountType] = useState<PaymentAccountType>('cash');
   const [returnBankId, setReturnBankId] = useState<string>(() => bankAccounts[0]?.id || '');
   const [returnRef, setReturnRef] = useState('');
   const [returnNotes, setReturnNotes] = useState('');
   const [returnErr, setReturnErr] = useState<string | null>(null);
+
+  // Daily Collection Ledger Modal & WhatsApp Collection Reminder Modal
+  const [ledgerLoanId, setLedgerLoanId] = useState<string | null>(null);
+  const [waReminderLoan, setWaReminderLoan] = useState<MoneyLentRecord | null>(null);
+  const [waReminderPhone, setWaReminderPhone] = useState<string>('');
+  const [waReminderMessage, setWaReminderMessage] = useState<string>('');
+  const [waReminderError, setWaReminderError] = useState<string | null>(null);
 
   const notify = (msg: string) => {
     if (onShowToast) onShowToast(msg);
@@ -230,7 +247,11 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
     setLoanErr(null);
     setLoanAmount('');
     setLoanDate(todayLocal());
+    setLoanStartDate(todayLocal());
     setLoanExpectedReturn('');
+    setLoanCollectionFrequency('daily');
+    setLoanDailyTarget('500');
+    setLoanCollectionMethod('Daily Collection');
     setLoanInterestType('none');
     setLoanInterestRate('');
     setLoanInterestAmount('');
@@ -312,6 +333,11 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
       amountGiven: amt,
       dateGiven: loanDate,
       expectedReturnDate: loanExpectedReturn || undefined,
+      collectionMethod: loanCollectionMethod.trim() || undefined,
+      collectionFrequency: loanCollectionFrequency,
+      dailyCollectionAmount: loanDailyTarget ? Number(loanDailyTarget) : undefined,
+      expectedStartDate: loanStartDate || loanDate,
+      expectedEndDate: loanExpectedReturn || undefined,
       interestType: loanInterestType,
       interestRateOrAmount:
         loanInterestType === 'interest' && loanInterestRate
@@ -340,19 +366,46 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
     setDirectPersonPhone('');
   };
 
+  const getSuggestedCollectAmount = (loan: MoneyLentRecord | null): string => {
+    if (!loan) return '';
+    if (loan.dailyCollectionAmount && loan.dailyCollectionAmount > 0) {
+      return String(round2(Math.min(loan.dailyCollectionAmount, loan.outstandingBalance)));
+    }
+    return String(loan.outstandingBalance);
+  };
+
   const handleOpenReceiveReturn = (loan?: MoneyLentRecord) => {
     setReturnErr(null);
     const target = loan || openLoans[0] || null;
     setReturnLoanId(target?.id || '');
-    setReturnPrincipal(target ? String(target.outstandingBalance) : '');
+    setReturnPrincipal(getSuggestedCollectAmount(target));
     setReturnInterest('');
     setReturnDate(todayLocal());
-    setReturnModeChoice('upi');
-    setReturnAccountType(bankAccounts.length > 0 ? 'bank' : 'cash');
+    setReturnModeChoice('cash');
+    setReturnAccountType('cash');
     setReturnBankId(bankAccounts[0]?.id || '');
     setReturnRef('');
     setReturnNotes('');
     setIsReturnModalOpen(true);
+  };
+
+  const handleOpenWhatsAppReminder = (loan: MoneyLentRecord, customTodaysCollection?: number) => {
+    const today = todayLocal();
+    const collectedToday = round2(
+      moneyLentRepayments
+        .filter(r => !r.isReversed && r.moneyLentId === loan.id && r.date === today)
+        .reduce((sum, r) => sum + (Number(r.principalReturned) || 0), 0)
+    );
+    const displayToday =
+      customTodaysCollection !== undefined
+        ? customTodaysCollection
+        : collectedToday > 0
+          ? collectedToday
+          : loan.dailyCollectionAmount || 0;
+    setWaReminderLoan(loan);
+    setWaReminderPhone(loan.mobileNumber || '');
+    setWaReminderMessage(buildDailyCollectionWhatsAppMessage(loan, displayToday));
+    setWaReminderError(null);
   };
 
   const handleSubmitLoanReturn = (e: React.FormEvent) => {
@@ -723,10 +776,22 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                             {CONTACT_TYPE_LABELS[loan.contactType]}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {loan.reason}
+                        <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{loan.reason}</span>
+                          {loan.dailyCollectionAmount && loan.dailyCollectionAmount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-mono font-bold text-[10px]">
+                              {loan.collectionFrequency === 'weekly'
+                                ? 'Weekly'
+                                : loan.collectionFrequency === 'monthly'
+                                  ? 'Monthly'
+                                  : loan.collectionFrequency === 'custom'
+                                    ? 'Target'
+                                    : 'Daily'}{' '}
+                              ₹{loan.dailyCollectionAmount.toLocaleString('en-IN')}
+                            </span>
+                          )}
                           {loan.interestType !== 'none' && (
-                            <span className="ml-1.5 text-purple-500 font-semibold">
+                            <span className="text-purple-500 font-semibold">
                               · {loan.interestType === 'interest' && loan.interestRateOrAmount
                                 ? `${loan.interestRateOrAmount}% Interest`
                                 : loan.interestRateOrAmount
@@ -773,19 +838,39 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                         </span>
                       </td>
                       <td className="py-3 px-4 text-center">
-                        {loan.status !== 'settled' && loan.outstandingBalance > 0 ? (
+                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                          {loan.status !== 'settled' && loan.outstandingBalance > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReceiveReturn(loan)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer whitespace-nowrap"
+                            >
+                              Collect Money
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-emerald-500 font-semibold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Settled
+                            </span>
+                          )}
                           <button
                             type="button"
-                            onClick={() => handleOpenReceiveReturn(loan)}
-                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                            onClick={() => setLedgerLoanId(loan.id)}
+                            title="Daily Collection Ledger"
+                            className={`px-2 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 cursor-pointer ${
+                              isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-200' : 'border-slate-200 hover:bg-slate-100 text-slate-700'
+                            }`}
                           >
-                            + Receive Return
+                            <BookOpen className="w-3 h-3 text-sky-500" /> Ledger
                           </button>
-                        ) : (
-                          <span className="text-[10px] text-emerald-500 font-semibold inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" /> Settled
-                          </span>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenWhatsAppReminder(loan)}
+                            title="WhatsApp Collection Reminder / Statement"
+                            className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -926,18 +1011,20 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                 </div>
 
                 {loanContactMode === 'existing' ? (
-                  <select
-                    value={selectedUnifiedId}
-                    onChange={e => setSelectedUnifiedId(e.target.value)}
-                    className={`w-full rounded-xl px-3 py-2 border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
-                  >
-                    <option value="">-- Select Friend, Relative, Customer, Vendor or Staff --</option>
-                    {unifiedContacts.map(c => (
-                      <option key={c.id} value={c.id}>
-                        [{CONTACT_TYPE_LABELS[c.contactType]}] {c.name}{c.phone ? ` (${c.phone})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableContactPicker
+                    contacts={unifiedContacts}
+                    selectedContactId={selectedUnifiedId}
+                    selectedSource={selectedUnifiedSource}
+                    placeholder="Search friend, relative, customer, vendor, employee, or phone..."
+                    onSelect={(c) => {
+                      setSelectedUnifiedId(c?.id || '');
+                      setSelectedUnifiedSource(c?.source);
+                    }}
+                    onAddNewContact={(q) => {
+                      setLoanContactMode('new');
+                      if (q) setDirectPersonName(q);
+                    }}
+                  />
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
@@ -996,12 +1083,83 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                   />
                 </div>
                 <div className="col-span-2 sm:col-span-1">
-                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Expected Return</label>
+                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Expected End Date</label>
                   <input
                     type="date"
                     value={loanExpectedReturn}
                     onChange={e => setLoanExpectedReturn(e.target.value)}
                     className={`w-full rounded-xl px-3 py-2 border font-mono ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
+                  />
+                </div>
+              </div>
+
+              {/* Daily / Periodic Collection Schedule */}
+              <div className={`p-3 rounded-xl border space-y-2.5 ${
+                isDark ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-emerald-50/60 border-emerald-200'
+              }`}>
+                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">
+                  Daily Collection Plan (Optional)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block font-bold text-slate-500 uppercase text-[10px] mb-1">Collection Frequency</label>
+                    <select
+                      value={loanCollectionFrequency}
+                      onChange={e => setLoanCollectionFrequency(e.target.value as LendingCollectionFrequency)}
+                      className={`w-full rounded-lg px-2.5 py-1.5 border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'}`}
+                    >
+                      <option value="daily">Daily Collection</option>
+                      <option value="weekly">Weekly Collection</option>
+                      <option value="monthly">Monthly Collection</option>
+                      <option value="custom">Custom / Flexible</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-500 uppercase text-[10px] mb-1">Daily Collection Target (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={loanDailyTarget}
+                      onChange={e => setLoanDailyTarget(e.target.value)}
+                      placeholder="e.g. 500"
+                      className={`w-full rounded-lg px-2.5 py-1.5 border font-mono font-bold text-emerald-600 ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-500 uppercase text-[10px] mb-1">Start Date</label>
+                    <input
+                      type="date"
+                      value={loanStartDate}
+                      onChange={e => setLoanStartDate(e.target.value)}
+                      className={`w-full rounded-lg px-2.5 py-1.5 border font-mono ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'}`}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-semibold text-slate-500">Quick Daily Amount:</span>
+                    {[100, 200, 500, 1000].map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setLoanDailyTarget(String(preset))}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border cursor-pointer ${
+                          loanDailyTarget === String(preset)
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : isDark ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        ₹{preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={loanCollectionMethod}
+                    onChange={e => setLoanCollectionMethod(e.target.value)}
+                    placeholder="Collection method (e.g. Daily Visit / UPI)"
+                    className={`rounded-lg px-2.5 py-1 text-[11px] border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-300'}`}
                   />
                 </div>
               </div>
@@ -1117,10 +1275,10 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h3 className="text-base font-bold flex items-center gap-2 text-emerald-600">
-                  <ArrowDownLeft className="w-5 h-5" /> Receive Loan Return / Money Back
+                  <ArrowDownLeft className="w-5 h-5" /> Collect Money / Loan Return (Money In)
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Principal reduces Loan Receivable (not income). Optional interest is recorded separately as income.
+                  Daily target auto-fills and is fully editable. Principal reduces Loan Receivable (not income). Optional interest is recorded separately as income.
                 </p>
               </div>
               <button type="button" onClick={() => setIsReturnModalOpen(false)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
@@ -1136,42 +1294,82 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                   onChange={e => {
                     const id = e.target.value;
                     setReturnLoanId(id);
-                    const found = moneyLentRecords.find(l => l.id === id);
-                    if (found) setReturnPrincipal(String(found.outstandingBalance));
+                    const found = moneyLentRecords.find(l => l.id === id) || null;
+                    setReturnPrincipal(getSuggestedCollectAmount(found));
                   }}
                   className={`w-full rounded-xl px-3 py-2 border font-semibold ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
                 >
                   <option value="">-- Choose Person / Loan --</option>
                   {openLoans.map(l => (
                     <option key={l.id} value={l.id}>
-                      {l.personName} ({CONTACT_TYPE_LABELS[l.contactType]}) — Outstanding: ₹{l.outstandingBalance.toLocaleString('en-IN')} (Given {l.dateGiven})
+                      {l.personName} ({CONTACT_TYPE_LABELS[l.contactType]}) — Remaining: ₹{l.outstandingBalance.toLocaleString('en-IN')}
+                      {l.dailyCollectionAmount ? ` · Daily ₹${l.dailyCollectionAmount.toLocaleString('en-IN')}` : ''}
                     </option>
                   ))}
                 </select>
               </div>
 
               {selectedReturnLoan && (
-                <div className={`p-3 rounded-xl border grid grid-cols-3 gap-2 text-center ${
-                  isDark ? 'bg-slate-950 border-slate-800' : 'bg-sky-50 border-sky-200'
-                }`}>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Amount Given</span>
-                    <span className="font-mono font-bold">₹{selectedReturnLoan.amountGiven.toLocaleString('en-IN')}</span>
+                <div className="space-y-2">
+                  <div className={`p-3 rounded-xl border grid grid-cols-3 gap-2 text-center ${
+                    isDark ? 'bg-slate-950 border-slate-800' : 'bg-sky-50 border-sky-200'
+                  }`}>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Original Loan</span>
+                      <span className="font-mono font-bold">₹{selectedReturnLoan.amountGiven.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-emerald-500 block">Total Collected</span>
+                      <span className="font-mono font-bold text-emerald-600">₹{selectedReturnLoan.totalPrincipalReturned.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-sky-500 block">Remaining</span>
+                      <span className="font-mono font-bold text-sky-600 dark:text-sky-400">₹{selectedReturnLoan.outstandingBalance.toLocaleString('en-IN')}</span>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-emerald-500 block">Returned So Far</span>
-                    <span className="font-mono font-bold text-emerald-600">₹{selectedReturnLoan.totalPrincipalReturned.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-sky-500 block">Outstanding</span>
-                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">₹{selectedReturnLoan.outstandingBalance.toLocaleString('en-IN')}</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-semibold text-slate-500">Quick Amount:</span>
+                    {selectedReturnLoan.dailyCollectionAmount && selectedReturnLoan.dailyCollectionAmount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReturnPrincipal(
+                            String(round2(Math.min(selectedReturnLoan.dailyCollectionAmount!, selectedReturnLoan.outstandingBalance)))
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-mono font-bold cursor-pointer"
+                      >
+                        Daily ₹{selectedReturnLoan.dailyCollectionAmount.toLocaleString('en-IN')}
+                      </button>
+                    )}
+                    {[100, 200, 500, 1000]
+                      .filter(v => v <= selectedReturnLoan.outstandingBalance)
+                      .map(v => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setReturnPrincipal(String(v))}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold cursor-pointer ${
+                            isDark ? 'bg-slate-950 border-slate-700 text-slate-200' : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          ₹{v}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={() => setReturnPrincipal(String(selectedReturnLoan.outstandingBalance))}
+                      className="px-2 py-0.5 rounded border border-sky-400 text-sky-600 dark:text-sky-400 text-[10px] font-mono font-bold cursor-pointer"
+                    >
+                      Full ₹{selectedReturnLoan.outstandingBalance.toLocaleString('en-IN')}
+                    </button>
                   </div>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Principal Returned (₹) *</label>
+                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Amount Collected (₹) *</label>
                   <input
                     type="number"
                     min="0"
@@ -1179,7 +1377,7 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
                     max={selectedReturnLoan?.outstandingBalance}
                     value={returnPrincipal}
                     onChange={e => setReturnPrincipal(e.target.value)}
-                    placeholder="e.g. 3000"
+                    placeholder="e.g. 500"
                     className={`w-full rounded-xl px-3 py-2 border font-mono font-bold text-emerald-600 ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
                   />
                 </div>
@@ -1358,6 +1556,232 @@ export const ContactsLendingTab: React.FC<ContactsLendingTabProps> = ({ onShowTo
           </div>
         </div>
       )}
+
+      {/* MODAL E: DAILY COLLECTION LEDGER FOR A SPECIFIC LOAN */}
+      {ledgerLoanId && (() => {
+        const loan = moneyLentRecords.find(l => l.id === ledgerLoanId);
+        if (!loan) return null;
+        const loanRepayments = moneyLentRepayments
+          .filter(r => !r.isReversed && r.moneyLentId === loan.id)
+          .sort((a, b) => (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')));
+        return (
+          <div className="sgs-modal-backdrop">
+            <div className={`sgs-modal-sheet sm:max-w-3xl animate-in fade-in zoom-in-95 duration-150 ${
+              isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+            }`}>
+              <div className={`px-5 py-4 border-b flex items-center justify-between gap-2 shrink-0 ${
+                isDark ? 'border-slate-800' : 'border-slate-200'
+              }`}>
+                <div>
+                  <h3 className="text-base font-bold flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-sky-500" />
+                    Daily Collection Ledger — {loan.personName}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Loan Given: {loan.dateGiven}
+                    {loan.dailyCollectionAmount ? ` · Target: ₹${loan.dailyCollectionAmount.toLocaleString('en-IN')}/${loan.collectionFrequency || 'daily'}` : ''}
+                    {loan.mobileNumber ? ` · ${loan.mobileNumber}` : ''}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setLedgerLoanId(null)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Original Loan</span>
+                    <span className="text-sm font-mono font-bold">₹{loan.amountGiven.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-emerald-50 border-emerald-200'}`}>
+                    <span className="text-[10px] uppercase font-bold text-emerald-500 block">Total Collected</span>
+                    <span className="text-sm font-mono font-bold text-emerald-600">₹{loan.totalPrincipalReturned.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-sky-50 border-sky-200'}`}>
+                    <span className="text-[10px] uppercase font-bold text-sky-500 block">Remaining Balance</span>
+                    <span className="text-sm font-mono font-bold text-sky-600 dark:text-sky-400">₹{loan.outstandingBalance.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-purple-50 border-purple-200'}`}>
+                    <span className="text-[10px] uppercase font-bold text-purple-500 block">Collections Count</span>
+                    <span className="text-sm font-mono font-bold text-purple-600">{loanRepayments.length}</span>
+                  </div>
+                </div>
+
+                <div className={`rounded-xl border overflow-x-auto ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <table className="w-full text-left text-xs min-w-[620px]">
+                    <thead className={`uppercase text-[10px] font-bold border-b ${
+                      isDark ? 'bg-slate-950 text-slate-400 border-slate-800' : 'bg-slate-50 text-slate-600 border-slate-200'
+                    }`}>
+                      <tr>
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3 text-right">Amount Collected</th>
+                        <th className="py-2 px-3">Payment Mode</th>
+                        <th className="py-2 px-3">Receiving Account</th>
+                        <th className="py-2 px-3">Reference #</th>
+                        <th className="py-2 px-3">Remarks</th>
+                        <th className="py-2 px-3">Collected By</th>
+                      </tr>
+                    </thead>
+                    <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+                      {loanRepayments.map(rep => (
+                        <tr key={rep.id}>
+                          <td className="py-2 px-3 font-mono whitespace-nowrap">{rep.date}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-600 whitespace-nowrap">
+                            ₹{rep.principalReturned.toLocaleString('en-IN')}
+                            {rep.interestReceived > 0 && (
+                              <span className="block text-[10px] text-purple-500">
+                                +₹{rep.interestReceived.toLocaleString('en-IN')} int
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 uppercase text-[11px]">{rep.paymentMode.replace('_', ' ')}</td>
+                          <td className="py-2 px-3 text-[11px]">
+                            {formatAccountLabel(rep.accountType, rep.bankAccountId, bankAccounts, rep.paymentMode)}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-500">{rep.transactionRef || '—'}</td>
+                          <td className="py-2 px-3 text-slate-500">{rep.notes || '—'}</td>
+                          <td className="py-2 px-3 text-slate-500">{rep.createdBy || 'CRM User'}</td>
+                        </tr>
+                      ))}
+                      {loanRepayments.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-slate-400 italic">
+                            No daily collections recorded yet for this loan.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className={`px-5 py-3 border-t flex items-center justify-between gap-2 flex-wrap shrink-0 ${
+                isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+              }`}>
+                <div className="flex items-center gap-2">
+                  {loan.status !== 'settled' && loan.outstandingBalance > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenReceiveReturn(loan)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      + Collect Money
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenWhatsAppReminder(loan)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" /> WhatsApp Statement
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLedgerLoanId(null)}
+                  className="px-4 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL F: WHATSAPP DAILY COLLECTION REMINDER / MESSAGE */}
+      {waReminderLoan && (
+        <div className="sgs-modal-backdrop">
+          <div className={`sgs-modal-sheet sm:max-w-lg block p-5 space-y-4 ${
+            isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+          }`}>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2 text-emerald-600">
+                  <MessageCircle className="w-5 h-5" /> WhatsApp Collection Message
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Review and edit the message before opening WhatsApp. Nothing is auto-sent.
+                </p>
+              </div>
+              <button type="button" onClick={() => setWaReminderLoan(null)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Person Name</label>
+                  <div className={`px-3 py-2 rounded-xl border font-bold ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                    {waReminderLoan.personName}
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">WhatsApp Mobile *</label>
+                  <input
+                    type="tel"
+                    value={waReminderPhone}
+                    onChange={e => setWaReminderPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    className={`w-full rounded-xl px-3 py-2 border font-mono ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-400 uppercase text-[10px] mb-1">Message Preview (Editable)</label>
+                <textarea
+                  rows={9}
+                  value={waReminderMessage}
+                  onChange={e => setWaReminderMessage(e.target.value)}
+                  className={`w-full rounded-xl p-3 border font-sans leading-relaxed ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-300'}`}
+                />
+              </div>
+
+              {waReminderError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 font-semibold">
+                  {waReminderError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setWaReminderLoan(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const formatted = formatWhatsAppPhone(waReminderPhone);
+                    if (!formatted) {
+                      setWaReminderError('Please enter a valid 10-digit WhatsApp mobile number.');
+                      return;
+                    }
+                    const url = buildWhatsAppWebUrl(waReminderPhone, waReminderMessage);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setWaReminderLoan(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open WhatsApp
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

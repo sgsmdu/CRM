@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, 
   X, 
@@ -27,6 +27,7 @@ import { getJobCardFinancialSummary } from '../utils/moneyFlow';
 interface JobCardStatusListProps {
   onSelectJob?: (job: JobCard) => void;
   onOpenNewJobModal?: () => void;
+  initialStatusFilter?: string;
 }
 
 interface StatusCategoryDef {
@@ -43,12 +44,19 @@ interface StatusCategoryDef {
 
 export const JobCardStatusList: React.FC<JobCardStatusListProps> = ({ 
   onSelectJob,
-  onOpenNewJobModal 
+  onOpenNewJobModal,
+  initialStatusFilter = 'all',
 }) => {
   const { jobCards = [], customers = [], invoices = [], invoicePayments = [], theme } = useSgs();
   const isDark = theme === 'dark';
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedFilterCategory, setSelectedFilterCategory] = useState<string>('all');
+  const [selectedFilterCategory, setSelectedFilterCategory] = useState<string>(initialStatusFilter || 'all');
+
+  useEffect(() => {
+    if (initialStatusFilter) {
+      setSelectedFilterCategory(initialStatusFilter);
+    }
+  }, [initialStatusFilter]);
 
   // The 13 exact status categories requested by user
   const categories: StatusCategoryDef[] = useMemo(() => [

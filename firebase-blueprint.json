@@ -148,11 +148,29 @@
       "properties": {
         "id": { "type": "string" },
         "vendorBillId": { "type": "string" },
+        "vendorId": { "type": "string" },
+        "allocationId": { "type": "string" },
         "amount": { "type": "number" },
         "date": { "type": "string" },
         "accountType": { "type": "string" }
       },
       "required": ["id", "vendorBillId", "amount", "date", "accountType"]
+    },
+    "VendorPaymentAllocation": {
+      "title": "VendorPaymentAllocation",
+      "description": "Multi-bill vendor payment allocation with unallocated vendor advance tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "vendorId": { "type": "string" },
+        "vendorName": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "allocatedTotal": { "type": "number" },
+        "unallocatedAmount": { "type": "number" },
+        "date": { "type": "string" },
+        "accountType": { "type": "string" }
+      },
+      "required": ["id", "vendorId", "totalAmount", "accountType"]
     },
     "LoanAccount": {
       "title": "LoanAccount",
@@ -288,6 +306,11 @@
         "contactType": { "type": "string" },
         "amountGiven": { "type": "number" },
         "dateGiven": { "type": "string" },
+        "collectionMethod": { "type": "string" },
+        "collectionFrequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "custom"] },
+        "dailyCollectionAmount": { "type": "number" },
+        "expectedStartDate": { "type": "string" },
+        "expectedEndDate": { "type": "string" },
         "outstandingBalance": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "settled"] }
       },
@@ -349,6 +372,10 @@
     "/vendor_payments/{payId}": {
       "schema": { "$ref": "#/entities/VendorPaymentRecord" },
       "description": "Vendor bill payment records"
+    },
+    "/vendor_payment_allocations/{allocId}": {
+      "schema": { "$ref": "#/entities/VendorPaymentAllocation" },
+      "description": "Multi-bill vendor payment allocations and vendor advances"
     },
     "/loans/{loanId}": {
       "schema": { "$ref": "#/entities/LoanAccount" },

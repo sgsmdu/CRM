@@ -80,6 +80,7 @@ interface JobCardManagerProps {
   initialJobForDetails?: JobCard | null;
   onClearInitialJobForDetails?: () => void;
   initialSubTab?: 'cards' | 'list' | 'call_closed' | 'allocation';
+  initialStatusFilter?: string;
 }
 
 export const JobCardManager: React.FC<JobCardManagerProps> = ({
@@ -95,6 +96,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
   initialJobForDetails,
   onClearInitialJobForDetails,
   initialSubTab = 'cards',
+  initialStatusFilter = 'all',
 }) => {
   const { 
     customers, 
@@ -765,6 +767,7 @@ export const JobCardManager: React.FC<JobCardManagerProps> = ({
       {/* Render Job Card List, Call Closed Archive, Work Allocation Board, or Standard Active Cards */}
       {activeManagerTab === 'list' ? (
         <JobCardStatusList 
+          initialStatusFilter={initialStatusFilter}
           onSelectJob={(job) => setDetailedJob(job)}
           onOpenNewJobModal={() => {
             onClearPreselectedCustomer();

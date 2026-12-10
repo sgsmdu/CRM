@@ -22,6 +22,7 @@ import type {
   ContactType,
   Customer,
   Employee,
+  LendingCollectionFrequency,
   LendingInterestType,
   MoneyContact,
   MoneyLentRecord,
@@ -209,6 +210,11 @@ export interface RecordLoanGivenInput {
   bankAccountName?: string;
   transactionRef?: string;
   expectedReturnDate?: string;
+  collectionMethod?: string;
+  collectionFrequency?: LendingCollectionFrequency;
+  dailyCollectionAmount?: number;
+  expectedStartDate?: string;
+  expectedEndDate?: string;
   interestType?: LendingInterestType;
   interestRateOrAmount?: number;
   reason: string;
@@ -313,7 +319,15 @@ export function recordLoanGivenTx(
     bankAccountId: input.accountType === 'bank' ? input.bankAccountId : undefined,
     bankAccountName: input.bankAccountName,
     transactionRef: input.transactionRef?.trim() || undefined,
-    expectedReturnDate: input.expectedReturnDate || undefined,
+    expectedReturnDate: input.expectedReturnDate || input.expectedEndDate || undefined,
+    collectionMethod: input.collectionMethod?.trim() || undefined,
+    collectionFrequency: input.collectionFrequency || 'daily',
+    dailyCollectionAmount:
+      input.dailyCollectionAmount !== undefined && Number(input.dailyCollectionAmount) > 0
+        ? round2(Number(input.dailyCollectionAmount))
+        : undefined,
+    expectedStartDate: input.expectedStartDate || input.dateGiven || todayLocal(),
+    expectedEndDate: input.expectedEndDate || input.expectedReturnDate || undefined,
     interestType: input.interestType || 'none',
     interestRateOrAmount:
       input.interestType && input.interestType !== 'none'
@@ -966,3 +980,43 @@ export function filterMoneyOutEntries(
     summary,
   };
 }
+
+// ============================================================================
+// 6. DAILY COLLECTION WHATSAPP MESSAGE BUILDER
+// ============================================================================
+
+const formatInrWhole = (value: number): string => {
+  const n = round2(Number(value) || 0);
+  return n.toLocaleString('en-IN', {
+    minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+};
+
+export function buildDailyCollectionWhatsAppMessage(
+  loan: Pick<MoneyLentRecord, 'personName' | 'amountGiven' | 'totalPrincipalReturned' | 'outstandingBalance' | 'dailyCollectionAmount'>,
+  todaysCollection?: number
+): string {
+  const name = (loan.personName || 'Sir/Madam').trim();
+  const originalLoan = round2(Number(loan.amountGiven) || 0);
+  const collected = round2(Number(loan.totalPrincipalReturned) || 0);
+  const remaining = round2(Math.max(0, Number(loan.outstandingBalance) ?? (originalLoan - collected)));
+  const todayAmt =
+    todaysCollection !== undefined
+      ? round2(Math.max(0, Number(todaysCollection) || 0))
+      : round2(Math.max(0, Number(loan.dailyCollectionAmount) || 0));
+
+  return [
+    `Hello ${name},`,
+    '',
+    'Your loan collection details:',
+    '',
+    `Original Loan: ₹${formatInrWhole(originalLoan)}`,
+    `Amount Collected: ₹${formatInrWhole(collected)}`,
+    `Remaining Balance: ₹${formatInrWhole(remaining)}`,
+    `Today's Collection: ₹${formatInrWhole(todayAmt)}`,
+    '',
+    'Thank you.',
+  ].join('\n');
+}
+

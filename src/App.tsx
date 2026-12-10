@@ -49,6 +49,7 @@ function SgsAppContent() {
   const [selectedJobForDetails, setSelectedJobForDetails] = useState<JobCard | null>(null);
   const [billingInitialJobId, setBillingInitialJobId] = useState<string | null>(null);
   const [quotationInitialJob, setQuotationInitialJob] = useState<JobCard | null>(null);
+  const [jobListStatusFilter, setJobListStatusFilter] = useState<string>('all');
   const [exitToast, setExitToast] = useState<string | null>(null);
 
   // Refs for tracking active state in browser popstate listener
@@ -224,11 +225,14 @@ function SgsAppContent() {
         {/* Top Header Bar */}
         <HeaderTopBar
           activeTab={activeTab}
+          onNavigate={handleTabChange}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
           onOpenNewJobModal={() => {
             setPreselectedCustomer(null);
             setIsNewJobModalOpen(true);
           }}
+          onOpenVendorBillModal={() => setIsVendorBillModalOpen(true)}
+          onOpenNewCustomerModal={() => setIsNewCustomerModalOpen(true)}
           onOpenGoogleSheetsModal={() => setIsGoogleSheetsModalOpen(true)}
           onOpenGoogleContactsModal={() => setIsGoogleContactsModalOpen(true)}
         />
@@ -238,6 +242,10 @@ function SgsAppContent() {
         {activeTab === 'dashboard' && (
           <DashboardOverview
             onNavigate={handleTabChange}
+            onOpenJobsByStatus={(status) => {
+              setJobListStatusFilter(status || 'all');
+              handleTabChange('job_card_list');
+            }}
             onOpenNewJobModal={() => {
               setPreselectedCustomer(null);
               setIsNewJobModalOpen(true);
@@ -286,6 +294,7 @@ function SgsAppContent() {
                   ? 'list'
                   : 'cards'
             }
+            initialStatusFilter={jobListStatusFilter}
             isCreateModalOpen={isNewJobModalOpen}
             setIsCreateModalOpen={setIsNewJobModalOpen}
             preselectedCustomer={preselectedCustomer}

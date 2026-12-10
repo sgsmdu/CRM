@@ -66,7 +66,13 @@ import {
   LendingInterestType,
   MoneyOutTxType,
 } from '../types';
-import { todayLocal, round2, amountDue } from '../utils/accounting';
+import {
+  todayLocal,
+  round2,
+  amountDue,
+  getVendorLedgerSummary,
+  getCustomerLedgerSummary,
+} from '../utils/accounting';
 import {
   buildThreeLevelCategoryTree,
   cashFlowToReportCsv,
@@ -101,6 +107,7 @@ import { PaymentAccountSelector } from './PaymentAccountSelector';
 import { MoneyFlowCategoryPicker } from './MoneyFlowCategoryPicker';
 import { WhatsAppPendingModal } from './WhatsAppPendingModal';
 import { CollectPaymentModal } from './CollectPaymentModal';
+import { SearchableContactPicker } from './SearchableContactPicker';
 import { LoansManagerTab } from './finance/LoansManagerTab';
 import { EmiCalendarTab } from './finance/EmiCalendarTab';
 import { RecurringExpensesTab } from './finance/RecurringExpensesTab';
@@ -148,9 +155,15 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     toggleMoneyFlowCategoryActive,
     invoicePayments,
     customerPaymentAllocations,
+    vendorPaymentAllocations,
     recordInvoicePayment,
+    recordCustomerMultiInvoicePayment,
+    allocateCustomerAdvancesToMultipleInvoices,
     recordVendorBillPayment,
+    recordVendorMultiBillPayment,
+    allocateVendorAdvanceToBills,
     invoices,
+    jobCards,
     vendorBills,
     customers,
     vendors,
@@ -227,6 +240,9 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
   const [inRefNumber, setInRefNumber] = useState('');
   const [inCustomerId, setInCustomerId] = useState('');
   const [inInvoiceId, setInInvoiceId] = useState('');
+  const [inJobCardId, setInJobCardId] = useState('');
+  const [inInvoiceAllocations, setInInvoiceAllocations] = useState<Record<string, string>>({});
+  const [inAdvAllocations, setInAdvAllocations] = useState<Record<string, string>>({});
   const [inDesc, setInDesc] = useState('');
   const [inNotes, setInNotes] = useState('');
   const [inFormError, setInFormError] = useState<string | null>(null);
@@ -246,6 +262,8 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
   const [outRefNumber, setOutRefNumber] = useState('');
   const [outVendorId, setOutVendorId] = useState('');
   const [outBillId, setOutBillId] = useState('');
+  const [outBillAllocations, setOutBillAllocations] = useState<Record<string, string>>({});
+  const [outAdvBillAllocations, setOutAdvBillAllocations] = useState<Record<string, string>>({});
   const [outPayeeName, setOutPayeeName] = useState('');
   const [outDesc, setOutDesc] = useState('');
   const [outNotes, setOutNotes] = useState('');
@@ -254,8 +272,9 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
 
   // Enhanced Money Out Contact Selection, Payment Reason & Loan Given Fields
   const [outTxMode, setOutTxMode] = useState<'payment' | 'loan_given'>('payment');
-  const [outContactSource, setOutContactSource] = useState<'direct' | 'existing' | 'new_contact'>('direct');
+  const [outContactSource, setOutContactSource] = useState<'direct' | 'existing' | 'new_contact'>('existing');
   const [outSelectedContactId, setOutSelectedContactId] = useState<string>('');
+  const [outSelectedContactSrc, setOutSelectedContactSrc] = useState<'customer' | 'vendor' | 'employee' | 'money_contact' | undefined>(undefined);
   const [outNewContactName, setOutNewContactName] = useState<string>('');
   const [outNewContactPhone, setOutNewContactPhone] = useState<string>('');
   const [outContactType, setOutContactType] = useState<ContactType>('other');
@@ -279,6 +298,57 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     () => buildUnifiedContacts({ customers, vendors, employees, moneyContacts }),
     [customers, vendors, employees, moneyContacts]
   );
+
+  // Active Vendor Ledger Summary for Money Out multi-bill allocation & Vendor Advance
+  const selectedOutVendor = useMemo(() => {
+    if (outVendorId) return vendors.find(v => v.id === outVendorId) || null;
+    if (outContactSource === 'existing' && outSelectedContactId) {
+      const c = unifiedContacts.find(
+        u => u.id === outSelectedContactId && (!outSelectedContactSrc || u.source === outSelectedContactSrc)
+      );
+      if (c?.source === 'vendor') return vendors.find(v => v.id === c.id) || null;
+    }
+    return null;
+  }, [outVendorId, outContactSource, outSelectedContactId, outSelectedContactSrc, unifiedContacts, vendors]);
+
+  const selectedOutVendorSummary = useMemo(() => {
+    if (!selectedOutVendor) return null;
+    return getVendorLedgerSummary(
+      { vendorId: selectedOutVendor.id, vendorName: selectedOutVendor.name },
+      vendorBills,
+      vendorPaymentAllocations
+    );
+  }, [selectedOutVendor, vendorBills, vendorPaymentAllocations]);
+
+  // Active Customer Ledger Summary for Money In multi-invoice allocation & Customer Advance
+  const selectedInCustomer = useMemo(
+    () => (inCustomerId ? customers.find(c => c.id === inCustomerId) || null : null),
+    [inCustomerId, customers]
+  );
+
+  const selectedInCustomerSummary = useMemo(() => {
+    if (!selectedInCustomer) return null;
+    return getCustomerLedgerSummary(
+      {
+        customerId: selectedInCustomer.id,
+        customerPhone: selectedInCustomer.phone,
+        customerName: selectedInCustomer.name,
+      },
+      invoices,
+      invoicePayments,
+      customerPaymentAllocations
+    );
+  }, [selectedInCustomer, invoices, invoicePayments, customerPaymentAllocations]);
+
+  const selectedInCustomerJobs = useMemo(() => {
+    if (!selectedInCustomer) return [];
+    const tail = (selectedInCustomer.phone || '').replace(/\D/g, '').slice(-10);
+    return jobCards.filter(
+      j =>
+        j.customerId === selectedInCustomer.id ||
+        (tail && (j.customerPhone || '').replace(/\D/g, '').slice(-10) === tail)
+    );
+  }, [selectedInCustomer, jobCards]);
 
   const allMoneyOutReasons = useMemo(() => {
     const custom = adminSettings.customMoneyOutReasons || [];
@@ -820,7 +890,45 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     const customerName = customerObj?.name || '';
     const effectiveMode = mapChoiceToPaymentMode(inModeChoice);
 
-    if (inInvoiceId) {
+    const parsedInvoiceAllocations = Object.entries(inInvoiceAllocations)
+      .map(([invoiceId, val]) => ({ invoiceId, amount: round2(Number(val) || 0) }))
+      .filter(a => a.amount > 0.009);
+
+    if (customerObj) {
+      // Multi-invoice Customer Payment or Customer Advance (1 CashFlowEntry, exact bill allocation or advance credit)
+      const allocSum = round2(parsedInvoiceAllocations.reduce((s, a) => s + a.amount, 0));
+      if (allocSum > numAmt + 0.01) {
+        setInFormError(
+          `Allocated invoice total (₹${allocSum.toLocaleString('en-IN')}) cannot exceed amount received (₹${numAmt.toLocaleString('en-IN')}).`
+        );
+        return;
+      }
+      const res = recordCustomerMultiInvoicePayment({
+        customerId: customerObj.id,
+        customerName: customerObj.name,
+        customerPhone: customerObj.phone,
+        jobCardId: inJobCardId || undefined,
+        totalAmount: numAmt,
+        date: inDate,
+        paymentMode: effectiveMode,
+        paymentModeChoice: inModeChoice,
+        accountType: accCheck.resolvedAccountType,
+        bankAccountId: accCheck.resolvedBankAccountId,
+        bankAccountName: accCheck.resolvedBankName,
+        transactionRef: inRefNumber.trim() || undefined,
+        notes: [inDesc.trim(), inNotes.trim()].filter(Boolean).join(' · ') || undefined,
+        allocations:
+          parsedInvoiceAllocations.length > 0
+            ? parsedInvoiceAllocations
+            : inInvoiceId
+              ? [{ invoiceId: inInvoiceId, amount: numAmt }]
+              : [],
+      });
+      if (!res.success) {
+        setInFormError(res.error || 'Could not record customer payment.');
+        return;
+      }
+    } else if (inInvoiceId) {
       const targetInv = invoices.find(i => i.id === inInvoiceId);
       if (targetInv && numAmt > amountDue(targetInv) + 0.01) {
         setInFormError(`Amount exceeds invoice balance due (₹${amountDue(targetInv).toLocaleString('en-IN')}).`);
@@ -828,9 +936,9 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       }
       const res = recordInvoicePayment({
         invoiceId: inInvoiceId,
-        customerId: customerObj?.id || targetInv?.customerId || '',
-        customerName: customerName || targetInv?.customerName || 'Customer',
-        customerPhone: customerObj?.phone || targetInv?.customerPhone,
+        customerId: targetInv?.customerId || '',
+        customerName: targetInv?.customerName || 'Customer',
+        customerPhone: targetInv?.customerPhone,
         amount: numAmt,
         date: inDate,
         paymentMode: effectiveMode,
@@ -884,7 +992,56 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     setInNotes('');
     setInCustomerId('');
     setInInvoiceId('');
+    setInJobCardId('');
+    setInInvoiceAllocations({});
+    setInAdvAllocations({});
     showToast(`Recorded ₹${numAmt.toLocaleString('en-IN')} Money In successfully!`);
+  };
+
+  const handleApplyCustomerAdvanceInModal = () => {
+    if (!selectedInCustomer) return;
+    setInFormError(null);
+    const items = Object.entries(inAdvAllocations)
+      .map(([invoiceId, v]) => ({ invoiceId, amount: round2(Number(v) || 0) }))
+      .filter(a => a.amount > 0.009);
+    if (items.length === 0) {
+      setInFormError('Enter an advance allocation amount for at least one pending invoice.');
+      return;
+    }
+    const res = allocateCustomerAdvancesToMultipleInvoices({
+      customerId: selectedInCustomer.id,
+      customerPhone: selectedInCustomer.phone,
+      invoiceAllocations: items,
+    });
+    if (!res.success) {
+      setInFormError(res.error || 'Could not apply customer advance.');
+      return;
+    }
+    setInAdvAllocations({});
+    showToast(`Applied ₹${res.totalAllocated.toLocaleString('en-IN')} Customer Advance across invoice(s) (no duplicate Cash/Bank entry)!`);
+  };
+
+  const handleApplyVendorAdvanceOutModal = () => {
+    if (!selectedOutVendor) return;
+    setOutFormError(null);
+    const items = Object.entries(outAdvBillAllocations)
+      .map(([vendorBillId, v]) => ({ vendorBillId, amount: round2(Number(v) || 0) }))
+      .filter(a => a.amount > 0.009);
+    if (items.length === 0) {
+      setOutFormError('Enter an advance allocation amount for at least one pending purchase bill.');
+      return;
+    }
+    const res = allocateVendorAdvanceToBills({
+      vendorId: selectedOutVendor.id,
+      vendorName: selectedOutVendor.name,
+      billAllocations: items,
+    });
+    if (!res.success) {
+      setOutFormError(res.error || 'Could not apply vendor advance.');
+      return;
+    }
+    setOutAdvBillAllocations({});
+    showToast(`Applied ₹${res.totalAllocated.toLocaleString('en-IN')} Vendor Advance across purchase bill(s) (no duplicate Cash/Bank deduction)!`);
   };
 
   // 2. Submit Money Out / Expense / Personal Transfer / Loan Given
@@ -926,7 +1083,9 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     let resolvedEmployeeId: string | undefined;
 
     if (outContactSource === 'existing') {
-      const found = unifiedContacts.find(c => c.id === outSelectedContactId);
+      const found = unifiedContacts.find(
+        c => c.id === outSelectedContactId && (!outSelectedContactSrc || c.source === outSelectedContactSrc)
+      ) || unifiedContacts.find(c => c.id === outSelectedContactId);
       if (found) {
         resolvedContactId = found.id;
         resolvedPayeeName = found.name;
@@ -965,6 +1124,10 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
 
     const effectiveMode = mapChoiceToPaymentMode(outModeChoice);
     const isLoanMode = outTxMode === 'loan_given' || LOAN_GIVEN_REASONS.has(reasonClean);
+
+    const parsedVendorBillAllocations = Object.entries(outBillAllocations)
+      .map(([vendorBillId, val]) => ({ vendorBillId, amount: round2(Number(val) || 0) }))
+      .filter(a => a.amount > 0.009);
 
     // Branch A: Loan Given / Money Lent -> Loan Receivable (excluded from operating expenses)
     if (isLoanMode) {
@@ -1005,8 +1168,46 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
         setOutFormError(res.error || 'Could not record loan given.');
         return;
       }
+    } else if (
+      resolvedVendorId ||
+      parsedVendorBillAllocations.length > 0 ||
+      (outContactType === 'vendor' && resolvedPayeeName)
+    ) {
+      // Branch B: Multi-bill Vendor Payment OR Vendor Advance (1 CashFlowEntry, exact bill allocations + unallocated advance credit)
+      const allocSum = round2(parsedVendorBillAllocations.reduce((s, a) => s + a.amount, 0));
+      if (allocSum > numAmt + 0.01) {
+        setOutFormError(
+          `Allocated vendor bill total (₹${allocSum.toLocaleString('en-IN')}) cannot exceed paid amount (₹${numAmt.toLocaleString('en-IN')}).`
+        );
+        return;
+      }
+      const finalBillAllocs =
+        parsedVendorBillAllocations.length > 0
+          ? parsedVendorBillAllocations
+          : outBillId
+            ? [{ vendorBillId: outBillId, amount: numAmt }]
+            : [];
+      const res = recordVendorMultiBillPayment({
+        vendorId: resolvedVendorId,
+        vendorName: resolvedPayeeName || selectedOutVendor?.name || 'Vendor',
+        vendorPhone: resolvedPhone || selectedOutVendor?.phone,
+        totalAmount: numAmt,
+        date: outDate,
+        paymentMode: effectiveMode,
+        paymentModeChoice: outModeChoice,
+        accountType: accCheck.resolvedAccountType,
+        bankAccountId: accCheck.resolvedBankAccountId,
+        bankAccountName: accCheck.resolvedBankName,
+        transactionRef: outRefNumber.trim() || undefined,
+        notes: [outDesc.trim(), outNotes.trim()].filter(Boolean).join(' · ') || undefined,
+        allocations: finalBillAllocs,
+      });
+      if (!res.success) {
+        setOutFormError(res.error || 'Could not record vendor payment.');
+        return;
+      }
     } else if (outBillId) {
-      // Branch B: Linked Pending Vendor Bill (preserves exact existing vendor bill sync)
+      // Fallback single vendor bill link without vendor selected
       const res = recordVendorBillPayment({
         vendorBillId: outBillId,
         amount: numAmt,
@@ -1082,8 +1283,11 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
     setOutNotes('');
     setOutVendorId('');
     setOutBillId('');
+    setOutBillAllocations({});
+    setOutAdvBillAllocations({});
     setOutPayeeName('');
     setOutSelectedContactId('');
+    setOutSelectedContactSrc(undefined);
     setOutNewContactName('');
     setOutNewContactPhone('');
     setOutRefundInvoiceId('');
@@ -4301,51 +4505,321 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 isDark={isDark}
               />
 
-              {/* Customer & Optional Pending Invoice selection */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Searchable Customer Selection & Multi-Invoice Allocation / Customer Advance */}
+              <div className="space-y-3">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Customer (Optional)</label>
-                  <select
-                    value={inCustomerId}
-                    onChange={(e) => {
-                      setInCustomerId(e.target.value);
+                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
+                    Search Existing Customer (Optional — enables Multi-Bill Allocation &amp; Advance)
+                  </label>
+                  <SearchableContactPicker
+                    contacts={unifiedContacts}
+                    allowedTypes={['customer']}
+                    selectedContactId={inCustomerId}
+                    selectedSource="customer"
+                    placeholder="Search customer by name or mobile number..."
+                    onSelect={(c) => {
+                      setInCustomerId(c?.id || '');
                       setInInvoiceId('');
+                      setInJobCardId('');
+                      setInInvoiceAllocations({});
+                      setInAdvAllocations({});
                     }}
-                    className={`w-full rounded-xl px-3 py-2 text-xs ${
-                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
-                    }`}
-                  >
-                    <option value="">-- General / Walk-in --</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
-                    ))}
-                  </select>
+                  />
                 </div>
-                <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Link Pending Invoice (Optional)</label>
-                  <select
-                    value={inInvoiceId}
-                    onChange={(e) => setInInvoiceId(e.target.value)}
-                    className={`w-full rounded-xl px-3 py-2 text-xs ${
-                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
-                    }`}
-                  >
-                    <option value="">-- Direct Income (No Invoice Link) --</option>
-                    {invoices
-                      .filter(
-                        inv =>
-                          inv.type === 'invoice' &&
-                          inv.status !== 'cancelled' &&
-                          amountDue(inv) > 0 &&
-                          (!inCustomerId || inv.customerId === inCustomerId)
-                      )
-                      .map(inv => (
-                        <option key={inv.id} value={inv.id}>
-                          {inv.invoiceNumber} — {inv.customerName} (Due ₹{amountDue(inv).toLocaleString('en-IN')})
-                        </option>
-                      ))}
-                  </select>
-                </div>
+
+                {/* Customer Summary + Pending Invoices Multi-Allocation + Existing Customer Advance */}
+                {selectedInCustomer && selectedInCustomerSummary && (
+                  <div className={`p-3 rounded-xl border space-y-3 ${
+                    isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-emerald-50/40 border-emerald-200'
+                  }`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {selectedInCustomer.name}
+                        </div>
+                        {selectedInCustomer.phone && (
+                          <div className="text-[11px] text-slate-500">{selectedInCustomer.phone}</div>
+                        )}
+                      </div>
+                      {selectedInCustomerSummary.availableAdvance > 0 && (
+                        <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                          Available Advance: ₹{selectedInCustomerSummary.availableAdvance.toLocaleString('en-IN')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                        <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Invoiced</div>
+                        <div className="text-xs font-mono font-bold">₹{selectedInCustomerSummary.totalInvoiced.toLocaleString('en-IN')}</div>
+                      </div>
+                      <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                        <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Paid</div>
+                        <div className="text-xs font-mono font-bold text-emerald-600">₹{selectedInCustomerSummary.totalPaid.toLocaleString('en-IN')}</div>
+                      </div>
+                      <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                        <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Pending</div>
+                        <div className="text-xs font-mono font-bold text-amber-600">₹{selectedInCustomerSummary.totalPending.toLocaleString('en-IN')}</div>
+                      </div>
+                      <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                        <div className="text-[10px] text-slate-500 uppercase font-semibold">Avail. Advance</div>
+                        <div className="text-xs font-mono font-bold text-blue-600">₹{selectedInCustomerSummary.availableAdvance.toLocaleString('en-IN')}</div>
+                      </div>
+                    </div>
+
+                    {/* Existing Customer Advance Allocation (Zero duplicate Cash/Bank credit) */}
+                    {selectedInCustomerSummary.availableAdvance > 0 && selectedInCustomerSummary.pendingInvoices.length > 0 && (
+                      <div className={`p-2.5 rounded-lg border space-y-2 ${
+                        isDark ? 'bg-blue-950/20 border-blue-900/50' : 'bg-blue-50/70 border-blue-200'
+                      }`}>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                            Allocate Existing Customer Advance (₹{selectedInCustomerSummary.availableAdvance.toLocaleString('en-IN')}) — No New Money In
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              let left = selectedInCustomerSummary.availableAdvance;
+                              const next: Record<string, string> = {};
+                              for (const inv of selectedInCustomerSummary.pendingInvoices) {
+                                if (left <= 0.01) break;
+                                const due = amountDue(inv);
+                                const take = round2(Math.min(left, due));
+                                if (take > 0) {
+                                  next[inv.id] = String(take);
+                                  left = round2(left - take);
+                                }
+                              }
+                              setInAdvAllocations(next);
+                            }}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                          >
+                            Auto-Fill Advance
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {selectedInCustomerSummary.pendingInvoices.map(inv => {
+                            const due = amountDue(inv);
+                            return (
+                              <div key={inv.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                <div className="min-w-0 truncate">
+                                  <span className="font-mono font-bold">{inv.invoiceNumber}</span>
+                                  {inv.jobCardId ? ` (${inv.jobCardId})` : ''} · Due ₹{due.toLocaleString('en-IN')}
+                                </div>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={due}
+                                  step="0.01"
+                                  placeholder="₹0"
+                                  value={inAdvAllocations[inv.id] || ''}
+                                  onChange={(e) =>
+                                    setInAdvAllocations(prev => ({ ...prev, [inv.id]: e.target.value }))
+                                  }
+                                  className={`w-24 rounded-lg px-2 py-1 text-right font-mono text-xs border ${
+                                    isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                                  }`}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleApplyCustomerAdvanceInModal}
+                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Apply Customer Advance Now
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Multi-Invoice Allocation Table for Current Payment */}
+                    {selectedInCustomerSummary.pendingInvoices.length > 0 ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">
+                            Allocate This Payment Across Pending Invoices
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                let left = round2(Number(inAmount) || 0);
+                                if (left <= 0) {
+                                  left = selectedInCustomerSummary.totalPending;
+                                  setInAmount(left);
+                                }
+                                const next: Record<string, string> = {};
+                                for (const inv of selectedInCustomerSummary.pendingInvoices) {
+                                  if (left <= 0.01) break;
+                                  const due = amountDue(inv);
+                                  const take = round2(Math.min(left, due));
+                                  if (take > 0) {
+                                    next[inv.id] = String(take);
+                                    left = round2(left - take);
+                                  }
+                                }
+                                setInInvoiceAllocations(next);
+                              }}
+                              className="text-[10px] font-bold px-2 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              Auto-Allocate FIFO
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInInvoiceAllocations({})}
+                              className="text-[10px] font-bold px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-500 cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
+                          {selectedInCustomerSummary.pendingInvoices.map(inv => {
+                            const due = amountDue(inv);
+                            const allocVal = round2(Number(inInvoiceAllocations[inv.id]) || 0);
+                            const checked = allocVal > 0;
+                            const remAfter = round2(Math.max(0, due - allocVal));
+                            return (
+                              <div key={inv.id} className="p-2 flex items-center justify-between gap-2 text-xs">
+                                <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        const currentTotal = round2(
+                                          Object.values(inInvoiceAllocations).reduce((s, v) => s + (Number(v) || 0), 0)
+                                        );
+                                        const enteredAmt = round2(Number(inAmount) || 0);
+                                        const suggest =
+                                          enteredAmt > currentTotal
+                                            ? round2(Math.min(due, enteredAmt - currentTotal))
+                                            : due;
+                                        setInInvoiceAllocations(prev => ({ ...prev, [inv.id]: String(suggest) }));
+                                        if (!enteredAmt) setInAmount(round2(currentTotal + suggest));
+                                      } else {
+                                        setInInvoiceAllocations(prev => {
+                                          const copy = { ...prev };
+                                          delete copy[inv.id];
+                                          return copy;
+                                        });
+                                      }
+                                    }}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-mono font-bold truncate">
+                                      {inv.invoiceNumber}
+                                      {inv.jobCardId ? ` · ${inv.jobCardId}` : ''}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500">
+                                      Bill ₹{inv.grandTotal.toLocaleString('en-IN')} · Paid ₹{(inv.paidAmount || 0).toLocaleString('en-IN')} · Due ₹{due.toLocaleString('en-IN')}
+                                    </div>
+                                  </div>
+                                </label>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={due}
+                                    step="0.01"
+                                    placeholder="0"
+                                    value={inInvoiceAllocations[inv.id] || ''}
+                                    onChange={(e) =>
+                                      setInInvoiceAllocations(prev => ({ ...prev, [inv.id]: e.target.value }))
+                                    }
+                                    className={`w-24 rounded-lg px-2 py-1 text-right font-mono text-xs border ${
+                                      isDark ? 'bg-slate-950 border-slate-700 text-emerald-400' : 'bg-slate-50 border-slate-300 text-emerald-700'
+                                    }`}
+                                  />
+                                  <span className="text-[10px] font-mono text-slate-500 w-16 text-right">
+                                    Rem ₹{remAfter.toLocaleString('en-IN')}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {(() => {
+                          const totalIn = round2(Number(inAmount) || 0);
+                          const allocSum = round2(
+                            Object.values(inInvoiceAllocations).reduce((s, v) => s + (Number(v) || 0), 0)
+                          );
+                          const advCredit = round2(Math.max(0, totalIn - allocSum));
+                          return (
+                            <div className="text-[11px] flex items-center justify-between flex-wrap gap-1 px-1">
+                              <span>
+                                Allocated: <strong className="font-mono text-emerald-600">₹{allocSum.toLocaleString('en-IN')}</strong>
+                              </span>
+                              <span>
+                                Customer Advance Credit:{' '}
+                                <strong className="font-mono text-blue-600">₹{advCredit.toLocaleString('en-IN')}</strong>
+                              </span>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-blue-700 dark:text-blue-300 font-medium">
+                        No pending invoices for {selectedInCustomer.name}. This payment will be saved as an Available Customer Advance and can be allocated to future invoices without creating a second Money In entry.
+                      </div>
+                    )}
+
+                    {/* Optional Job Card Link when recording advance before invoice */}
+                    {selectedInCustomerJobs.length > 0 && (
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                          Link Job Card (Optional — ideal for Job Advance before billing)
+                        </label>
+                        <select
+                          value={inJobCardId}
+                          onChange={(e) => setInJobCardId(e.target.value)}
+                          className={`w-full rounded-lg px-2.5 py-1.5 text-xs border ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                          }`}
+                        >
+                          <option value="">-- No Specific Job Card --</option>
+                          {selectedInCustomerJobs.map(j => (
+                            <option key={j.id} value={j.jobId}>
+                              {j.jobId} — {j.deviceBrand || j.category} ({j.status})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Fallback single invoice dropdown when no customer is chosen */}
+                {!selectedInCustomer && (
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Link Pending Invoice (Optional)</label>
+                    <select
+                      value={inInvoiceId}
+                      onChange={(e) => setInInvoiceId(e.target.value)}
+                      className={`w-full rounded-xl px-3 py-2 text-xs ${
+                        isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
+                      }`}
+                    >
+                      <option value="">-- Direct Income (No Invoice Link) --</option>
+                      {invoices
+                        .filter(
+                          inv =>
+                            inv.type === 'invoice' &&
+                            inv.status !== 'cancelled' &&
+                            amountDue(inv) > 0
+                        )
+                        .map(inv => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.invoiceNumber} — {inv.customerName} (Due ₹{amountDue(inv).toLocaleString('en-IN')})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -4489,30 +4963,43 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 </div>
 
                 {outContactSource === 'existing' && (
-                  <select
-                    value={outSelectedContactId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setOutSelectedContactId(id);
-                      const found = unifiedContacts.find(c => c.id === id);
-                      if (found) {
-                        setOutContactType(found.contactType);
-                        setOutPayeeName(found.name);
-                        if (found.source === 'vendor') setOutVendorId(found.id);
-                        else setOutVendorId('');
+                  <SearchableContactPicker
+                    contacts={unifiedContacts}
+                    selectedContactId={outSelectedContactId}
+                    selectedSource={outSelectedContactSrc}
+                    placeholder="Search vendor, customer, employee, friend, relative, or phone..."
+                    onSelect={(found) => {
+                      if (!found) {
+                        setOutSelectedContactId('');
+                        setOutSelectedContactSrc(undefined);
+                        setOutVendorId('');
+                        setOutPayeeName('');
+                        setOutBillAllocations({});
+                        setOutAdvBillAllocations({});
+                        return;
+                      }
+                      setOutSelectedContactId(found.id);
+                      setOutSelectedContactSrc(found.source);
+                      setOutContactType(found.contactType);
+                      setOutPayeeName(found.name);
+                      if (found.source === 'vendor') {
+                        setOutVendorId(found.id);
+                        setOutBillAllocations({});
+                        setOutAdvBillAllocations({});
+                        if (outTxMode === 'payment') {
+                          setOutPaymentReason('Vendor Payment');
+                        }
+                      } else {
+                        setOutVendorId('');
+                        setOutBillAllocations({});
+                        setOutAdvBillAllocations({});
                       }
                     }}
-                    className={`w-full rounded-xl px-3 py-2 text-xs border ${
-                      isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                    }`}
-                  >
-                    <option value="">-- Select Customer, Vendor, Employee, Friend or Relative --</option>
-                    {unifiedContacts.map(c => (
-                      <option key={c.id} value={c.id}>
-                        [{CONTACT_TYPE_LABELS[c.contactType]}] {c.name}{c.phone ? ` (${c.phone})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    onAddNewContact={(initialQuery) => {
+                      setOutContactSource('new_contact');
+                      if (initialQuery) setOutNewContactName(initialQuery);
+                    }}
+                  />
                 )}
 
                 {outContactSource === 'new_contact' && (
@@ -4780,29 +5267,271 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
                 isDark={isDark}
               />
 
-              {/* Optional Vendor Bill Link (preserved for Vendor Payments) */}
-              {outTxMode === 'payment' && (outPaymentReason === 'Vendor Payment' || outContactType === 'vendor' || outBillId) && (
-                <div>
-                  <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
-                    Link Pending Vendor Bill (Optional — syncs purchase ledger)
-                  </label>
-                  <select
-                    value={outBillId}
-                    onChange={(e) => setOutBillId(e.target.value)}
-                    className={`w-full rounded-xl px-3 py-2 text-xs ${
-                      isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
-                    }`}
-                  >
-                    <option value="">-- Direct Payment (No Bill Link) --</option>
-                    {vendorBills
-                      .filter(b => (b.totalAmount - (b.paidAmount || 0)) > 0)
-                      .map(b => (
-                        <option key={b.id} value={b.id}>
-                          {b.invoiceNumber} — {b.vendorName} (Due ₹{(b.totalAmount - (b.paidAmount || 0)).toLocaleString('en-IN')})
-                        </option>
-                      ))}
-                  </select>
+              {/* Vendor Multi-Bill Allocation & Vendor Advance Workflow */}
+              {outTxMode === 'payment' && selectedOutVendor && selectedOutVendorSummary ? (
+                <div className={`p-3 rounded-xl border space-y-3 ${
+                  isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-amber-50/40 border-amber-200'
+                }`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        {selectedOutVendor.name}
+                      </div>
+                      {selectedOutVendor.phone && (
+                        <div className="text-[11px] text-slate-500">{selectedOutVendor.phone}</div>
+                      )}
+                    </div>
+                    {selectedOutVendorSummary.availableAdvance > 0 && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
+                        Available Vendor Advance: ₹{selectedOutVendorSummary.availableAdvance.toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Bills</div>
+                      <div className="text-xs font-mono font-bold">₹{selectedOutVendorSummary.totalPurchaseBills.toLocaleString('en-IN')}</div>
+                    </div>
+                    <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] text-slate-500 uppercase font-semibold">Total Paid</div>
+                      <div className="text-xs font-mono font-bold text-emerald-600">₹{selectedOutVendorSummary.totalPaid.toLocaleString('en-IN')}</div>
+                    </div>
+                    <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] text-slate-500 uppercase font-semibold">Outstanding</div>
+                      <div className="text-xs font-mono font-bold text-rose-600">₹{selectedOutVendorSummary.totalOutstanding.toLocaleString('en-IN')}</div>
+                    </div>
+                    <div className={`p-2 rounded-lg border ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] text-slate-500 uppercase font-semibold">Avail. Advance</div>
+                      <div className="text-xs font-mono font-bold text-blue-600">₹{selectedOutVendorSummary.availableAdvance.toLocaleString('en-IN')}</div>
+                    </div>
+                  </div>
+
+                  {/* Allocate Existing Vendor Advance without creating new Money Out */}
+                  {selectedOutVendorSummary.availableAdvance > 0 && selectedOutVendorSummary.pendingBills.length > 0 && (
+                    <div className={`p-2.5 rounded-lg border space-y-2 ${
+                      isDark ? 'bg-blue-950/20 border-blue-900/50' : 'bg-blue-50/70 border-blue-200'
+                    }`}>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                          Allocate Existing Vendor Advance (₹{selectedOutVendorSummary.availableAdvance.toLocaleString('en-IN')}) — No Cash/Bank Deduction
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            let left = selectedOutVendorSummary.availableAdvance;
+                            const next: Record<string, string> = {};
+                            for (const bill of selectedOutVendorSummary.pendingBills) {
+                              if (left <= 0.01) break;
+                              const due = round2(Math.max(0, (bill.totalAmount || 0) - (bill.paidAmount || 0)));
+                              const take = round2(Math.min(left, due));
+                              if (take > 0) {
+                                next[bill.id] = String(take);
+                                left = round2(left - take);
+                              }
+                            }
+                            setOutAdvBillAllocations(next);
+                          }}
+                          className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                        >
+                          Auto-Fill Advance
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        {selectedOutVendorSummary.pendingBills.map(bill => {
+                          const due = round2(Math.max(0, (bill.totalAmount || 0) - (bill.paidAmount || 0)));
+                          return (
+                            <div key={bill.id} className="flex items-center justify-between gap-2 text-[11px]">
+                              <div className="min-w-0 truncate">
+                                <span className="font-mono font-bold">{bill.invoiceNumber}</span> · Due ₹{due.toLocaleString('en-IN')}
+                              </div>
+                              <input
+                                type="number"
+                                min="0"
+                                max={due}
+                                step="0.01"
+                                placeholder="₹0"
+                                value={outAdvBillAllocations[bill.id] || ''}
+                                onChange={(e) =>
+                                  setOutAdvBillAllocations(prev => ({ ...prev, [bill.id]: e.target.value }))
+                                }
+                                className={`w-24 rounded-lg px-2 py-1 text-right font-mono text-xs border ${
+                                  isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                                }`}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleApplyVendorAdvanceOutModal}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Apply Vendor Advance Now
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Multi-Bill Allocation Table for Current Payment */}
+                  {selectedOutVendorSummary.pendingBills.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">
+                          Allocate Payment Across Purchase Bills
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              let left = round2(Number(outAmount) || 0);
+                              if (left <= 0) {
+                                left = selectedOutVendorSummary.totalOutstanding;
+                                setOutAmount(left);
+                              }
+                              const next: Record<string, string> = {};
+                              for (const bill of selectedOutVendorSummary.pendingBills) {
+                                if (left <= 0.01) break;
+                                const due = round2(Math.max(0, (bill.totalAmount || 0) - (bill.paidAmount || 0)));
+                                const take = round2(Math.min(left, due));
+                                if (take > 0) {
+                                  next[bill.id] = String(take);
+                                  left = round2(left - take);
+                                }
+                              }
+                              setOutBillAllocations(next);
+                            }}
+                            className="text-[10px] font-bold px-2 py-1 rounded bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+                          >
+                            Auto-Allocate FIFO
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOutBillAllocations({})}
+                            className="text-[10px] font-bold px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-500 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-44 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
+                        {selectedOutVendorSummary.pendingBills.map(bill => {
+                          const due = round2(Math.max(0, (bill.totalAmount || 0) - (bill.paidAmount || 0)));
+                          const allocVal = round2(Number(outBillAllocations[bill.id]) || 0);
+                          const checked = allocVal > 0;
+                          const remAfter = round2(Math.max(0, due - allocVal));
+                          return (
+                            <div key={bill.id} className="p-2 flex items-center justify-between gap-2 text-xs">
+                              <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      const currentTotal = round2(
+                                        Object.values(outBillAllocations).reduce((s, v) => s + (Number(v) || 0), 0)
+                                      );
+                                      const enteredAmt = round2(Number(outAmount) || 0);
+                                      const suggest =
+                                        enteredAmt > currentTotal
+                                          ? round2(Math.min(due, enteredAmt - currentTotal))
+                                          : due;
+                                      setOutBillAllocations(prev => ({ ...prev, [bill.id]: String(suggest) }));
+                                      if (!enteredAmt) setOutAmount(round2(currentTotal + suggest));
+                                    } else {
+                                      setOutBillAllocations(prev => {
+                                        const copy = { ...prev };
+                                        delete copy[bill.id];
+                                        return copy;
+                                      });
+                                    }
+                                  }}
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold truncate">
+                                    {bill.invoiceNumber} · {bill.invoiceDate}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    Bill ₹{bill.totalAmount.toLocaleString('en-IN')} · Paid ₹{(bill.paidAmount || 0).toLocaleString('en-IN')} · Due ₹{due.toLocaleString('en-IN')}
+                                  </div>
+                                </div>
+                              </label>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={due}
+                                  step="0.01"
+                                  placeholder="0"
+                                  value={outBillAllocations[bill.id] || ''}
+                                  onChange={(e) =>
+                                    setOutBillAllocations(prev => ({ ...prev, [bill.id]: e.target.value }))
+                                  }
+                                  className={`w-24 rounded-lg px-2 py-1 text-right font-mono text-xs border ${
+                                    isDark ? 'bg-slate-950 border-slate-700 text-amber-400' : 'bg-slate-50 border-slate-300 text-amber-700'
+                                  }`}
+                                />
+                                <span className="text-[10px] font-mono text-slate-500 w-16 text-right">
+                                  Rem ₹{remAfter.toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {(() => {
+                        const totalOut = round2(Number(outAmount) || 0);
+                        const allocSum = round2(
+                          Object.values(outBillAllocations).reduce((s, v) => s + (Number(v) || 0), 0)
+                        );
+                        const advCredit = round2(Math.max(0, totalOut - allocSum));
+                        return (
+                          <div className="text-[11px] flex items-center justify-between flex-wrap gap-1 px-1">
+                            <span>
+                              Allocated to Bills: <strong className="font-mono text-amber-600">₹{allocSum.toLocaleString('en-IN')}</strong>
+                            </span>
+                            <span>
+                              Vendor Advance Credit:{' '}
+                              <strong className="font-mono text-blue-600">₹{advCredit.toLocaleString('en-IN')}</strong>
+                            </span>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-blue-700 dark:text-blue-300 font-medium">
+                      No pending purchase bills for {selectedOutVendor.name}. Submitting this payment will record it as a Vendor Advance that can be allocated to future purchase bills without deducting Cash/Bank again.
+                    </div>
+                  )}
                 </div>
+              ) : (
+                outTxMode === 'payment' && (outPaymentReason === 'Vendor Payment' || outContactType === 'vendor' || outBillId) && (
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
+                      Link Pending Vendor Bill (Optional — syncs purchase ledger)
+                    </label>
+                    <select
+                      value={outBillId}
+                      onChange={(e) => setOutBillId(e.target.value)}
+                      className={`w-full rounded-xl px-3 py-2 text-xs ${
+                        isDark ? 'bg-slate-950 border border-slate-800' : 'bg-slate-50 border border-slate-300'
+                      }`}
+                    >
+                      <option value="">-- Direct Payment (No Bill Link) --</option>
+                      {vendorBills
+                        .filter(b => (b.totalAmount - (b.paidAmount || 0)) > 0)
+                        .map(b => (
+                          <option key={b.id} value={b.id}>
+                            {b.invoiceNumber} — {b.vendorName} (Due ₹{(b.totalAmount - (b.paidAmount || 0)).toLocaleString('en-IN')})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )
               )}
 
               {/* Optional Customer Invoice Link for Customer Refunds */}

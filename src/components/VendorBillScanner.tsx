@@ -69,6 +69,8 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
     updateVendorBillPayment, 
     recordVendorBillPayment,
     vendorPayments,
+    vendorPaymentAllocations,
+    allocateVendorAdvanceToBills,
     cashFlow,
     bankAccounts,
     updateVendorBill,
@@ -3743,6 +3745,47 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
                     ) : (
                       <span className="italic text-slate-400 text-[11px]">Not Provided</span>
                     )}
+                  </div>
+                );
+              })()}
+
+              {/* Available Vendor Advance Allocation (No new Money Out / Cash-Bank deduction) */}
+              {(() => {
+                const availAdvances = Acc.getAvailableVendorAdvances(vendorPaymentAllocations, {
+                  vendorId: currentBill.vendorId,
+                  vendorName: currentBill.vendorName,
+                });
+                const totalAvailAdv = Acc.round2(availAdvances.reduce((s, a) => s + a.availableAmount, 0));
+                if (totalAvailAdv <= 0 || remainingDue <= 0) return null;
+                const applyAmt = Acc.round2(Math.min(totalAvailAdv, remainingDue));
+                return (
+                  <div className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    isDark ? 'bg-blue-950/30 border-blue-900/60' : 'bg-blue-50 border-blue-200'
+                  }`}>
+                    <div className="text-xs">
+                      <div className="font-bold text-blue-700 dark:text-blue-300">
+                        Available Vendor Advance: ₹{formatInr(totalAvailAdv, true)}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Apply ₹{formatInr(applyAmt, true)} to this bill without deducting Cash/Bank again.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = allocateVendorAdvanceToBills({
+                          vendorId: currentBill.vendorId,
+                          vendorName: currentBill.vendorName,
+                          billAllocations: [{ vendorBillId: currentBill.id, amount: applyAmt }],
+                        });
+                        if (res.success) {
+                          setSelectedBillForPayment(null);
+                        }
+                      }}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Apply ₹{formatInr(applyAmt, true)} Advance
+                    </button>
                   </div>
                 );
               })()}

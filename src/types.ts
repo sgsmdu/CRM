@@ -445,15 +445,55 @@ export interface VendorPaymentRecord {
   amount: number;
   date: string;
   paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
   accountType: PaymentAccountType;
   bankAccountId?: string;
   bankAccountName?: string;
   transactionRef?: string;
   notes?: string;
+  allocationId?: string;
+  isAdvance?: boolean;
+  isAdvanceAllocation?: boolean;
+  sourceAdvanceId?: string;
   cashFlowEntryId?: string;
   isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
   createdBy?: string;
   createdAt: string;
+}
+
+export interface VendorPaymentAllocationItem {
+  vendorBillId: string;
+  vendorBillNumber: string;
+  amount: number;
+}
+
+export interface VendorPaymentAllocation {
+  id: string;
+  uniqueSourceKey?: string;
+  vendorId?: string;
+  vendorName: string;
+  vendorPhone?: string;
+  totalAmount: number;
+  allocatedTotal: number;
+  unallocatedAmount: number; // Available Vendor Advance remaining
+  date: string;
+  paymentMode: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  notes?: string;
+  allocations: VendorPaymentAllocationItem[];
+  cashFlowEntryId?: string;
+  isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export type CashFlowAccountingNature =
@@ -1155,6 +1195,8 @@ export interface MoneyContact {
   createdBy?: string;
 }
 
+export type LendingCollectionFrequency = 'daily' | 'weekly' | 'monthly' | 'custom';
+
 export interface MoneyLentRecord {
   id: string;
   contactId?: string;
@@ -1170,6 +1212,12 @@ export interface MoneyLentRecord {
   bankAccountName?: string;
   transactionRef?: string;
   expectedReturnDate?: string; // YYYY-MM-DD (optional)
+  // Daily / Periodic Collection System fields
+  collectionMethod?: string; // e.g., 'Cash Pickup', 'UPI Daily', 'Bank Transfer'
+  collectionFrequency?: LendingCollectionFrequency;
+  dailyCollectionAmount?: number; // Default collection target per installment (editable at collection time)
+  expectedStartDate?: string; // YYYY-MM-DD
+  expectedEndDate?: string; // YYYY-MM-DD (optional)
   interestType: LendingInterestType;
   interestRateOrAmount?: number; // % or manual amount depending on interestType
   reason: string;
