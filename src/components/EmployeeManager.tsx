@@ -1,5 +1,5 @@
 import { todayLocal } from '../utils/accounting';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Users, 
   Calendar, 
@@ -49,7 +49,15 @@ import { PaymentAccountSelector } from './PaymentAccountSelector';
 import { mapChoiceToPaymentMode, paymentModeToChoice, validatePaymentAccountSelection } from '../utils/moneyFlow';
 import { getMonthlyStaffSalarySummary, calculateEmployeeMonthlySalary } from '../utils/advancedFinance';
 
-export const EmployeeManager: React.FC = () => {
+interface EmployeeManagerProps {
+  initialSubTab?: 'roster' | 'attendance' | 'salary';
+  navigationNonce?: number;
+}
+
+export const EmployeeManager: React.FC<EmployeeManagerProps> = ({
+  initialSubTab = 'roster',
+  navigationNonce = 0,
+}) => {
   const { 
     employees, 
     addEmployee, 
@@ -75,7 +83,13 @@ export const EmployeeManager: React.FC = () => {
 
   const isDark = theme === 'dark';
 
-  const [activeSubTab, setActiveSubTab] = useState<'roster' | 'attendance' | 'salary'>('roster');
+  const [activeSubTab, setActiveSubTab] = useState<'roster' | 'attendance' | 'salary'>(initialSubTab);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab, navigationNonce]);
 
   // Work Allocation Drawer State
   const [selectedEmpForAllocation, setSelectedEmpForAllocation] = useState<Employee | null>(null);

@@ -1184,10 +1184,25 @@ export interface FinancialAlertItem {
 // CONTACTS DIRECTORY, PERSONAL TRANSFERS & MONEY LENDING (LOAN RECEIVABLES)
 // ============================================================================
 
+export interface MoneyLendingAuditChange {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface MoneyLendingAuditEntry {
+  id: string;
+  timestamp: string;
+  editedBy: string;
+  summary: string;
+  changes: MoneyLendingAuditChange[];
+}
+
 export interface MoneyContact {
   id: string;
   name: string;
   phone?: string;
+  address?: string;
   contactType: ContactType;
   notes?: string;
   createdAt: string;
@@ -1229,6 +1244,7 @@ export interface MoneyLentRecord {
   status: 'active' | 'settled';
   cashFlowEntryId?: string;
   uniqueSourceKey?: string;
+  auditHistory?: MoneyLendingAuditEntry[];
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
@@ -1255,7 +1271,9 @@ export interface MoneyLentRepayment {
   interestCashFlowId?: string;
   uniqueSourceKey?: string;
   isReversed?: boolean;
+  auditHistory?: MoneyLendingAuditEntry[];
   createdAt: string;
+  updatedAt?: string;
   createdBy?: string;
 }
 

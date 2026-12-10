@@ -11,7 +11,7 @@ import { WorkAllocationBoard } from './components/WorkAllocationBoard';
 import { InventoryManager } from './components/InventoryManager';
 import { VendorBillScanner } from './components/VendorBillScanner';
 import { BillingCashFlow } from './components/BillingCashFlow';
-import { MoneyFlowManager } from './components/MoneyFlowManager';
+import { MoneyFlowManager, MoneyFlowSubPage } from './components/MoneyFlowManager';
 import { ReportsManager } from './components/ReportsManager';
 import { EmployeeManager } from './components/EmployeeManager';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -50,6 +50,17 @@ function SgsAppContent() {
   const [billingInitialJobId, setBillingInitialJobId] = useState<string | null>(null);
   const [quotationInitialJob, setQuotationInitialJob] = useState<JobCard | null>(null);
   const [jobListStatusFilter, setJobListStatusFilter] = useState<string>('all');
+  const [moneyFlowNav, setMoneyFlowNav] = useState<{
+    subPage: MoneyFlowSubPage;
+    contactsView?: 'ledger' | 'loans';
+    preselectVendorId?: string | null;
+    openMoneyOutOnLoad?: boolean;
+    nonce: number;
+  }>({ subPage: 'dashboard', contactsView: 'ledger', preselectVendorId: null, openMoneyOutOnLoad: false, nonce: 0 });
+  const [employeeNav, setEmployeeNav] = useState<{
+    subTab: 'roster' | 'attendance' | 'salary';
+    nonce: number;
+  }>({ subTab: 'roster', nonce: 0 });
   const [exitToast, setExitToast] = useState<string | null>(null);
 
   // Refs for tracking active state in browser popstate listener
@@ -246,6 +257,23 @@ function SgsAppContent() {
               setJobListStatusFilter(status || 'all');
               handleTabChange('job_card_list');
             }}
+            onOpenContactsLending={() => {
+              setMoneyFlowNav(prev => ({
+                subPage: 'contacts_ledger',
+                contactsView: 'loans',
+                preselectVendorId: null,
+                openMoneyOutOnLoad: false,
+                nonce: prev.nonce + 1,
+              }));
+              handleTabChange('money_flow');
+            }}
+            onOpenStaffAttendance={() => {
+              setEmployeeNav(prev => ({
+                subTab: 'attendance',
+                nonce: prev.nonce + 1,
+              }));
+              handleTabChange('employees');
+            }}
             onOpenNewJobModal={() => {
               setPreselectedCustomer(null);
               setIsNewJobModalOpen(true);
@@ -343,6 +371,16 @@ function SgsAppContent() {
           <VendorBillScanner
             isScannerModalOpen={isVendorBillModalOpen}
             setIsScannerModalOpen={setIsVendorBillModalOpen}
+            onMakeVendorPayment={(vendor) => {
+              setMoneyFlowNav(prev => ({
+                subPage: 'out',
+                contactsView: 'ledger',
+                preselectVendorId: vendor.id,
+                openMoneyOutOnLoad: true,
+                nonce: prev.nonce + 1,
+              }));
+              handleTabChange('money_flow');
+            }}
           />
         )}
 
@@ -354,7 +392,20 @@ function SgsAppContent() {
         )}
 
         {activeTab === 'money_flow' && (
-          <MoneyFlowManager />
+          <MoneyFlowManager
+            initialSubPage={moneyFlowNav.subPage}
+            initialContactsView={moneyFlowNav.contactsView}
+            preselectVendorId={moneyFlowNav.preselectVendorId}
+            openMoneyOutOnLoad={moneyFlowNav.openMoneyOutOnLoad}
+            navigationNonce={moneyFlowNav.nonce}
+            onConsumeVendorPrefill={() =>
+              setMoneyFlowNav(prev => ({
+                ...prev,
+                preselectVendorId: null,
+                openMoneyOutOnLoad: false,
+              }))
+            }
+          />
         )}
 
         {activeTab === 'reports' && (
@@ -362,7 +413,10 @@ function SgsAppContent() {
         )}
 
         {activeTab === 'employees' && (
-          <EmployeeManager />
+          <EmployeeManager
+            initialSubTab={employeeNav.subTab}
+            navigationNonce={employeeNav.nonce}
+          />
         )}
 
         {activeTab === 'admin' && (

@@ -32,7 +32,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Settings2,
-  Printer
+  Printer,
+  Wallet,
+  ArrowDownLeft
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { scanBillViaLocalPaddle, testLocalPaddle } from '../services/localPaddleOcr';
@@ -53,15 +55,19 @@ import {
   paymentModeToChoice,
   validatePaymentAccountSelection,
 } from '../utils/moneyFlow';
+import { buildVendorCompleteLedger } from '../utils/vendorLedger';
+import { VendorDetailDrawer, VendorDetailTab } from './VendorDetailDrawer';
 
 interface VendorBillScannerProps {
   isScannerModalOpen: boolean;
   setIsScannerModalOpen: (open: boolean) => void;
+  onMakeVendorPayment?: (vendor: Vendor) => void;
 }
 
 export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
   isScannerModalOpen,
   setIsScannerModalOpen,
+  onMakeVendorPayment,
 }) => {
   const { 
     vendorBills, 
@@ -214,6 +220,13 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
 
   // Expanded vendor bills tracker in Vendor directory
   const [expandedVendorId, setExpandedVendorId] = useState<string | null>(null);
+
+  // Full Vendor Details & Ledger Drawer (Money Out Payment History, Outstanding Bills, Advances, Reports)
+  const [ledgerDrawerTarget, setLedgerDrawerTarget] = useState<{
+    vendorId: string;
+    tab?: VendorDetailTab;
+    outstandingOnly?: boolean;
+  } | null>(null);
 
   // Expanded individual bill tracker for inline expansion in bills view
   const [expandedBillIds, setExpandedBillIds] = useState<string[]>([]);
@@ -1030,32 +1043,43 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
     }
   };
 
-  // Aggregated stats per Vendor (paise-safe rounding)
+  // Aggregated stats per Vendor (strict vendorId match + Money Out payment history & unallocated advances)
   const vendorLedgerStats = useMemo(() => {
-    const stats: Record<string, { totalPurchases: number; totalPaid: number; pending: number; bills: VendorBill[] }> = {};
-    
+    const stats: Record<
+      string,
+      {
+        totalPurchases: number;
+        totalPaid: number;
+        totalPaidOut: number;
+        pending: number;
+        unallocatedAdvance: number;
+        paymentCount: number;
+        bills: VendorBill[];
+      }
+    > = {};
+
     vendors.forEach(v => {
-      stats[v.id] = { totalPurchases: 0, totalPaid: 0, pending: 0, bills: [] };
-    });
-
-    vendorBills.forEach(bill => {
-      // Find matching vendor
-      let vId = bill.vendorId;
-      if (!vId) {
-        const matched = vendors.find(v => v.name.toLowerCase() === bill.vendorName.toLowerCase());
-        if (matched) vId = matched.id;
-      }
-
-      if (vId && stats[vId]) {
-        stats[vId].totalPurchases = Acc.round2(stats[vId].totalPurchases + (bill.totalAmount || 0));
-        stats[vId].totalPaid = Acc.round2(stats[vId].totalPaid + (bill.paidAmount || 0));
-        stats[vId].pending = Acc.round2(Math.max(0, stats[vId].totalPurchases - stats[vId].totalPaid));
-        stats[vId].bills.push(bill);
-      }
+      const ledger = buildVendorCompleteLedger({
+        vendor: v,
+        vendorBills,
+        vendorPayments,
+        vendorPaymentAllocations,
+        cashFlow,
+        bankAccounts,
+      });
+      stats[v.id] = {
+        totalPurchases: ledger.summary.totalPurchaseAmount,
+        totalPaid: ledger.summary.totalPaidOnBills,
+        totalPaidOut: ledger.summary.totalPaidOut,
+        pending: ledger.summary.totalOutstandingBalance,
+        unallocatedAdvance: ledger.summary.unallocatedVendorAdvance,
+        paymentCount: ledger.paymentHistory.length,
+        bills: ledger.billBreakdown.map(row => row.bill),
+      };
     });
 
     return stats;
-  }, [vendors, vendorBills]);
+  }, [vendors, vendorBills, vendorPayments, vendorPaymentAllocations, cashFlow, bankAccounts]);
 
   // Overall totals (paise-safe)
   const totalPurchases = Acc.round2(vendorBills.reduce((acc, b) => acc + (b.totalAmount || 0), 0));
@@ -1286,7 +1310,15 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
               </div>
             ) : (
               filteredVendors.map((vendor) => {
-                const stat = vendorLedgerStats[vendor.id] || { totalPurchases: 0, totalPaid: 0, pending: 0, bills: [] };
+                const stat = vendorLedgerStats[vendor.id] || {
+                  totalPurchases: 0,
+                  totalPaid: 0,
+                  totalPaidOut: 0,
+                  pending: 0,
+                  unallocatedAdvance: 0,
+                  paymentCount: 0,
+                  bills: [],
+                };
                 const isExpanded = expandedVendorId === vendor.id;
 
                 return (
@@ -1302,11 +1334,11 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
                     <div 
                       onClick={() => setExpandedVendorId(isExpanded ? null : vendor.id)}
                       className="p-4 cursor-pointer select-none space-y-3"
-                      title="Click to expand full vendor bills ledger, bank info & actions"
+                      title="Click to expand quick bills or open Full Ledger & Payments"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <h3 className={`text-sm font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
                               {vendor.name}
                             </h3>
@@ -1315,6 +1347,11 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
                             }`}>
                               {vendor.category || 'Spares'}
                             </span>
+                            {stat.unallocatedAdvance > 0.01 && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white">
+                                Advance ₹{stat.unallocatedAdvance.toLocaleString('en-IN')}
+                              </span>
+                            )}
                           </div>
                           {vendor.phone && (
                             <p className="text-[11px] font-mono text-slate-500 mt-1 flex items-center gap-1.5">
@@ -1337,7 +1374,7 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
                               : (isDark ? 'border-slate-800 text-slate-300 hover:bg-slate-800' : 'border-slate-200 text-slate-600 hover:bg-slate-100 shadow-2xs')
                           }`}
                         >
-                          <span>{isExpanded ? 'Less' : 'Details & Bills'}</span>
+                          <span>{isExpanded ? 'Less' : 'Quick Bills'}</span>
                           {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                         </button>
                       </div>
@@ -1357,16 +1394,16 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
 
                         <div>
                           <span className={`block text-[10px] font-medium uppercase ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Paid
+                            Paid ({stat.paymentCount})
                           </span>
                           <span className={`text-xs font-bold font-mono ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
-                            ₹{stat.totalPaid.toLocaleString('en-IN')}
+                            ₹{stat.totalPaidOut.toLocaleString('en-IN')}
                           </span>
                         </div>
 
                         <div>
                           <span className={`block text-[10px] font-medium uppercase ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            Pending
+                            Outstanding
                           </span>
                           <span className={`text-xs font-bold font-mono ${
                             stat.pending > 0 ? (isDark ? 'text-amber-400 font-bold' : 'text-amber-700 font-bold') : 'text-slate-400'
@@ -1374,6 +1411,47 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
                             ₹{stat.pending.toLocaleString('en-IN')}
                           </span>
                         </div>
+                      </div>
+
+                      {/* Quick Action Row: Full Ledger & Payments, Make Payment, Allocate Advance */}
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setLedgerDrawerTarget({ vendorId: vendor.id, tab: 'payments' })}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            isDark
+                              ? 'bg-slate-950 border-blue-700/70 text-blue-300 hover:bg-blue-950/60'
+                              : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                          }`}
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>Full Ledger & Payments</span>
+                        </button>
+
+                        {onMakeVendorPayment && (
+                          <button
+                            type="button"
+                            onClick={() => onMakeVendorPayment(vendor)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                            <span>Make Payment</span>
+                          </button>
+                        )}
+
+                        {stat.unallocatedAdvance > 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() => setLedgerDrawerTarget({ vendorId: vendor.id, tab: 'advances' })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Allocate Advance</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -4626,6 +4704,34 @@ export const VendorBillScanner: React.FC<VendorBillScannerProps> = ({
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* Full Vendor Details, Money Out Payment History, Outstanding Bills & Advance Drawer */}
+      {ledgerDrawerTarget && (() => {
+        const liveVendor = vendors.find(v => v.id === ledgerDrawerTarget.vendorId);
+        if (!liveVendor) return null;
+        return (
+          <VendorDetailDrawer
+            vendor={liveVendor}
+            initialTab={ledgerDrawerTarget.tab || 'payments'}
+            initialOutstandingOnly={ledgerDrawerTarget.outstandingOnly}
+            onClose={() => setLedgerDrawerTarget(null)}
+            onMakePayment={(v) => {
+              setLedgerDrawerTarget(null);
+              if (onMakeVendorPayment) {
+                onMakeVendorPayment(v);
+              }
+            }}
+            onEditVendor={(v) => handleOpenEditVendorModal(v)}
+            onNewBill={(v) => {
+              setLedgerDrawerTarget(null);
+              openNewVendorBillModal(v);
+            }}
+            onViewBill={(bill) => setViewingBill(bill)}
+            onEditBill={(bill) => openEditVendorBillModal(bill)}
+            onPayBill={(bill) => openVendorPaymentModal(bill)}
+          />
         );
       })()}
 

@@ -342,9 +342,15 @@ interface SgsContextType {
   recordLoanGiven: (
     input: Omit<MoneyLending.RecordLoanGivenInput, 'createdBy'>
   ) => { success: boolean; record?: MoneyLentRecord; duplicate?: boolean; error?: string };
+  updateLoanGiven: (
+    input: Omit<MoneyLending.EditLoanGivenInput, 'editedBy'>
+  ) => { success: boolean; record?: MoneyLentRecord; error?: string };
   recordLoanReturn: (
     input: Omit<MoneyLending.RecordLoanReturnInput, 'createdBy'>
   ) => { success: boolean; repayment?: MoneyLentRepayment; duplicate?: boolean; error?: string };
+  updateLoanRepayment: (
+    input: Omit<MoneyLending.EditLoanRepaymentInput, 'editedBy'>
+  ) => { success: boolean; repayment?: MoneyLentRepayment; loan?: MoneyLentRecord; error?: string };
   
   // Admin Settings
   updateAdminSettings: (updates: Partial<AdminSettings>) => Promise<{ ok: boolean; error?: string }>;
@@ -2994,10 +3000,25 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateMoneyContact = (id: string, updates: Partial<MoneyContact>) => {
-    const now = new Date().toISOString();
-    setMoneyContacts(prev =>
-      prev.map(c => (c.id === id ? { ...c, ...updates, updatedAt: now } : c))
-    );
+    try {
+      const res = MoneyLending.updateMoneyContactDetailsTx({
+        contactId: id,
+        updates,
+        moneyContacts,
+        moneyLentRecords,
+        moneyLentRepayments,
+        cashFlow,
+      });
+      setMoneyContacts(res.moneyContacts);
+      setMoneyLentRecords(res.moneyLentRecords);
+      setMoneyLentRepayments(res.moneyLentRepayments);
+      setCashFlow(res.cashFlow);
+    } catch {
+      const now = new Date().toISOString();
+      setMoneyContacts(prev =>
+        prev.map(c => (c.id === id ? { ...c, ...updates, updatedAt: now } : c))
+      );
+    }
   };
 
   const deleteMoneyContact = (id: string) => {
@@ -3025,6 +3046,26 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const updateLoanGiven = (
+    input: Omit<MoneyLending.EditLoanGivenInput, 'editedBy'>
+  ): { success: boolean; record?: MoneyLentRecord; error?: string } => {
+    try {
+      const res = MoneyLending.editLoanGivenTx(moneyLentRecords, moneyLentRepayments, cashFlow, {
+        ...input,
+        editedBy: currentUserEmail || 'CRM User',
+      });
+      setMoneyLentRecords(res.moneyLentRecords);
+      setMoneyLentRepayments(res.moneyLentRepayments);
+      setCashFlow(res.cashFlow);
+      return { success: true, record: res.record };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Could not update loan details.',
+      };
+    }
+  };
+
   const recordLoanReturn = (
     input: Omit<MoneyLending.RecordLoanReturnInput, 'createdBy'>
   ): { success: boolean; repayment?: MoneyLentRepayment; duplicate?: boolean; error?: string } => {
@@ -3048,6 +3089,31 @@ export const SgsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return {
         success: false,
         error: err instanceof Error ? err.message : 'Could not record loan return.',
+      };
+    }
+  };
+
+  const updateLoanRepayment = (
+    input: Omit<MoneyLending.EditLoanRepaymentInput, 'editedBy'>
+  ): { success: boolean; repayment?: MoneyLentRepayment; loan?: MoneyLentRecord; error?: string } => {
+    try {
+      const res = MoneyLending.editLoanRepaymentTx(
+        moneyLentRecords,
+        moneyLentRepayments,
+        cashFlow,
+        {
+          ...input,
+          editedBy: currentUserEmail || 'CRM User',
+        }
+      );
+      setMoneyLentRecords(res.moneyLentRecords);
+      setMoneyLentRepayments(res.moneyLentRepayments);
+      setCashFlow(res.cashFlow);
+      return { success: true, repayment: res.repayment, loan: res.loan };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Could not update collection entry.',
       };
     }
   };
@@ -4594,7 +4660,9 @@ Please update your diagnostic notes and call status upon inspection.
         updateMoneyContact,
         deleteMoneyContact,
         recordLoanGiven,
+        updateLoanGiven,
         recordLoanReturn,
+        updateLoanRepayment,
         addEmployee,
         updateEmployee,
         deleteEmployee,

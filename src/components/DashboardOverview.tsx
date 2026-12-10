@@ -1,23 +1,17 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { 
   Wrench, 
   IndianRupee, 
   TrendingUp, 
   Clock, 
   AlertCircle, 
-  Users, 
-  MessageSquare, 
   Plus, 
   Receipt, 
   CheckCircle2, 
   Layers,
-  ArrowUpRight,
-  ExternalLink,
   ChevronRight,
-  FileSpreadsheet,
-  ShieldCheck,
-  Share2,
-  Eye
+  Wallet,
+  CalendarCheck
 } from 'lucide-react';
 import { useSgs } from '../context/SgsContext';
 import { JobCard, JobStatus } from '../types';
@@ -27,6 +21,8 @@ import { NavTab } from './Navbar';
 interface DashboardOverviewProps {
   onNavigate: (tab: NavTab) => void;
   onOpenJobsByStatus?: (status: JobStatus | 'all') => void;
+  onOpenContactsLending?: () => void;
+  onOpenStaffAttendance?: () => void;
   onOpenNewJobModal: () => void;
   onOpenVendorBillModal: () => void;
   onOpenNewCustomerModal: () => void;
@@ -38,6 +34,8 @@ interface DashboardOverviewProps {
 export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onNavigate,
   onOpenJobsByStatus,
+  onOpenContactsLending,
+  onOpenStaffAttendance,
   onOpenNewJobModal,
 }) => {
   const { customers, jobCards, inventory, vendorBills, cashFlow, theme } = useSgs();
@@ -128,7 +126,31 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => (onOpenContactsLending ? onOpenContactsLending() : onNavigate('money_flow'))}
+            className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
+              isDark
+                ? 'text-sky-300 hover:text-white bg-sky-950/60 hover:bg-sky-700 border-sky-800'
+                : 'text-sky-800 hover:text-sky-950 bg-sky-50 hover:bg-sky-100 border-sky-200'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+            <span>Contacts &amp; Money Lending</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (onOpenStaffAttendance ? onOpenStaffAttendance() : onNavigate('employees'))}
+            className={`h-9 flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
+              isDark
+                ? 'text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-700 border-indigo-800'
+                : 'text-indigo-800 hover:text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
+            }`}
+          >
+            <CalendarCheck className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+            <span>Staff Attendance</span>
+          </button>
           <button
             type="button"
             onClick={() => (onOpenJobsByStatus ? onOpenJobsByStatus('all') : onNavigate('job_card_list'))}

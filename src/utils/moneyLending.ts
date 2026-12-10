@@ -25,6 +25,8 @@ import type {
   LendingCollectionFrequency,
   LendingInterestType,
   MoneyContact,
+  MoneyLendingAuditChange,
+  MoneyLendingAuditEntry,
   MoneyLentRecord,
   MoneyLentRepayment,
   MoneyOutTxType,
@@ -578,8 +580,11 @@ export interface PersonLedgerHistoryItem {
 export interface PersonLedgerSummary {
   key: string;
   contactId?: string;
+  contactSource?: 'money_contact' | 'customer' | 'vendor' | 'employee' | 'unlinked';
   name: string;
   phone?: string;
+  address?: string;
+  notes?: string;
   contactType: ContactType;
   totalMoneyGiven: number;
   totalMoneyReceivedBack: number;
@@ -615,8 +620,11 @@ export function buildPersonWiseLedger(params: {
 
   const registerPerson = (p: {
     id?: string;
+    source?: 'money_contact' | 'customer' | 'vendor' | 'employee' | 'unlinked';
     name: string;
     phone?: string;
+    address?: string;
+    notes?: string;
     contactType: ContactType;
   }): PersonLedgerSummary => {
     const cleanName = (p.name || '').trim();
@@ -631,7 +639,10 @@ export function buildPersonWiseLedger(params: {
     if (existingKey && map.has(existingKey)) {
       const rec = map.get(existingKey)!;
       if (p.id && !rec.contactId) rec.contactId = p.id;
+      if (p.source && (!rec.contactSource || rec.contactSource === 'unlinked')) rec.contactSource = p.source;
       if (p.phone && !rec.phone) rec.phone = p.phone;
+      if (p.address && !rec.address) rec.address = p.address;
+      if (p.notes && !rec.notes) rec.notes = p.notes;
       if (p.id) idToKey.set(p.id, existingKey);
       if (normPhone) phoneToKey.set(normPhone, existingKey);
       return rec;
@@ -641,8 +652,11 @@ export function buildPersonWiseLedger(params: {
     const entry: PersonLedgerSummary = {
       key,
       contactId: p.id,
+      contactSource: p.source || 'unlinked',
       name: cleanName || 'Unnamed Contact',
       phone: p.phone,
+      address: p.address,
+      notes: p.notes,
       contactType: p.contactType,
       totalMoneyGiven: 0,
       totalMoneyReceivedBack: 0,
@@ -664,22 +678,42 @@ export function buildPersonWiseLedger(params: {
 
   // Seed saved contacts (explicitly saved contacts always appear even with ₹0 transactions)
   params.moneyContacts.forEach(c =>
-    registerPerson({ id: c.id, name: c.name, phone: c.phone, contactType: c.contactType })
+    registerPerson({
+      id: c.id,
+      source: 'money_contact',
+      name: c.name,
+      phone: c.phone,
+      address: c.address,
+      notes: c.notes,
+      contactType: c.contactType,
+    })
   );
 
   // Index existing CRM directories lazily so we only show people who either are in moneyContacts OR have transactions
-  const resolveExistingMeta = (id?: string, name?: string, phone?: string): { id?: string; name: string; phone?: string; contactType: ContactType } => {
+  const resolveExistingMeta = (
+    id?: string,
+    name?: string,
+    phone?: string
+  ): {
+    id?: string;
+    source: 'money_contact' | 'customer' | 'vendor' | 'employee' | 'unlinked';
+    name: string;
+    phone?: string;
+    address?: string;
+    notes?: string;
+    contactType: ContactType;
+  } => {
     if (id) {
       const mc = params.moneyContacts.find(c => c.id === id);
-      if (mc) return { id: mc.id, name: mc.name, phone: mc.phone, contactType: mc.contactType };
+      if (mc) return { id: mc.id, source: 'money_contact', name: mc.name, phone: mc.phone, address: mc.address, notes: mc.notes, contactType: mc.contactType };
       const cu = params.customers.find(c => c.id === id);
-      if (cu) return { id: cu.id, name: cu.name, phone: cu.phone, contactType: 'customer' };
+      if (cu) return { id: cu.id, source: 'customer', name: cu.name, phone: cu.phone, address: cu.address || cu.area, notes: cu.details, contactType: 'customer' };
       const ve = params.vendors.find(v => v.id === id);
-      if (ve) return { id: ve.id, name: ve.name, phone: ve.phone, contactType: 'vendor' };
+      if (ve) return { id: ve.id, source: 'vendor', name: ve.name, phone: ve.phone, address: ve.address, notes: ve.notes, contactType: 'vendor' };
       const em = params.employees.find(e => e.id === id);
-      if (em) return { id: em.id, name: em.name, phone: em.phone, contactType: 'employee' };
+      if (em) return { id: em.id, source: 'employee', name: em.name, phone: em.phone, contactType: 'employee' };
     }
-    return { id, name: name || 'Unknown', phone, contactType: 'other' };
+    return { id, source: 'unlinked', name: name || 'Unknown', phone, contactType: 'other' };
   };
 
   // 1. Add all Loans Given records
@@ -689,9 +723,12 @@ export function buildPersonWiseLedger(params: {
     const meta = resolveExistingMeta(loan.contactId, loan.personName, loan.mobileNumber);
     const person = registerPerson({
       id: loan.contactId || meta.id,
-      name: loan.personName || meta.name,
-      phone: loan.mobileNumber || meta.phone,
-      contactType: loan.contactType || meta.contactType,
+      source: meta.source,
+      name: meta.source !== 'unlinked' ? meta.name : (loan.personName || meta.name),
+      phone: meta.phone || loan.mobileNumber,
+      address: meta.address,
+      notes: meta.notes,
+      contactType: meta.source !== 'unlinked' ? meta.contactType : (loan.contactType || meta.contactType),
     });
     person.allLoans.push(loan);
     if (loan.status === 'active' && loan.outstandingBalance > 0.01) {
@@ -773,9 +810,12 @@ export function buildPersonWiseLedger(params: {
 
     const person = registerPerson({
       id: linkedId || meta.id,
-      name: rawName || meta.name,
-      phone: cf.contactPhone || meta.phone,
-      contactType: inferredType,
+      source: meta.source,
+      name: meta.source !== 'unlinked' ? meta.name : (rawName || meta.name),
+      phone: meta.phone || cf.contactPhone,
+      address: meta.address,
+      notes: meta.notes,
+      contactType: meta.source !== 'unlinked' ? meta.contactType : inferredType,
     });
 
     const amt = round2(Number(cf.amount) || 0);
@@ -1019,4 +1059,599 @@ export function buildDailyCollectionWhatsAppMessage(
     'Thank you.',
   ].join('\n');
 }
+
+// ============================================================================
+// 7. SAFE EDIT TRANSACTIONS WITH AUDIT TRAIL (CONTACTS, LOANS, COLLECTIONS)
+// ============================================================================
+
+export interface UpdateMoneyContactInput {
+  name?: string;
+  phone?: string;
+  address?: string;
+  contactType?: ContactType;
+  notes?: string;
+}
+
+/**
+ * Updates an existing MoneyContact (preserving document ID) and refreshes displayed
+ * contact metadata across linked lending/cashflow records without changing any
+ * historical payment amounts, dates, accounts, or transaction references.
+ */
+export function updateMoneyContactDetailsTx(params: {
+  contactId: string;
+  updates: UpdateMoneyContactInput;
+  moneyContacts: MoneyContact[];
+  moneyLentRecords: MoneyLentRecord[];
+  moneyLentRepayments: MoneyLentRepayment[];
+  cashFlow: CashFlowEntry[];
+}): {
+  moneyContacts: MoneyContact[];
+  moneyLentRecords: MoneyLentRecord[];
+  moneyLentRepayments: MoneyLentRepayment[];
+  cashFlow: CashFlowEntry[];
+  updatedContact?: MoneyContact;
+} {
+  const existing = params.moneyContacts.find(c => c.id === params.contactId);
+  if (!existing) {
+    return {
+      moneyContacts: params.moneyContacts,
+      moneyLentRecords: params.moneyLentRecords,
+      moneyLentRepayments: params.moneyLentRepayments,
+      cashFlow: params.cashFlow,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const nextName = params.updates.name !== undefined ? params.updates.name.trim() : existing.name;
+  if (!nextName) {
+    throw new Error('Contact name cannot be empty.');
+  }
+  const nextPhone = params.updates.phone !== undefined ? (params.updates.phone.trim() || undefined) : existing.phone;
+  const nextAddress = params.updates.address !== undefined ? (params.updates.address.trim() || undefined) : existing.address;
+  const nextType = params.updates.contactType || existing.contactType;
+  const nextNotes = params.updates.notes !== undefined ? (params.updates.notes.trim() || undefined) : existing.notes;
+
+  const updatedContact: MoneyContact = {
+    ...existing,
+    name: nextName,
+    phone: nextPhone,
+    address: nextAddress,
+    contactType: nextType,
+    notes: nextNotes,
+    updatedAt: now,
+  };
+
+  const nextContacts = params.moneyContacts.map(c => (c.id === existing.id ? updatedContact : c));
+
+  // Refresh display fields on linked lending/repayment/cashflow records (NEVER mutate amounts or refs)
+  const nextLoans = params.moneyLentRecords.map(l =>
+    l.contactId === existing.id
+      ? { ...l, personName: nextName, mobileNumber: nextPhone, contactType: nextType, updatedAt: now }
+      : l
+  );
+  const nextRepayments = params.moneyLentRepayments.map(r =>
+    r.contactId === existing.id
+      ? { ...r, personName: nextName, mobileNumber: nextPhone }
+      : r
+  );
+  const nextCashFlow = params.cashFlow.map(cf =>
+    cf.contactId === existing.id
+      ? { ...cf, payeeOrCustomer: nextName, contactPhone: nextPhone, contactType: nextType }
+      : cf
+  );
+
+  return {
+    moneyContacts: nextContacts,
+    moneyLentRecords: nextLoans,
+    moneyLentRepayments: nextRepayments,
+    cashFlow: nextCashFlow,
+    updatedContact,
+  };
+}
+
+export interface EditLoanGivenInput {
+  loanId: string;
+  contactId?: string;
+  personName?: string;
+  mobileNumber?: string;
+  contactType?: ContactType;
+  amountGiven?: number;
+  dateGiven?: string;
+  paymentMode?: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType?: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  collectionFrequency?: LendingCollectionFrequency;
+  dailyCollectionAmount?: number | null;
+  collectionMethod?: string;
+  expectedStartDate?: string;
+  expectedEndDate?: string;
+  expectedReturnDate?: string;
+  interestType?: LendingInterestType;
+  interestRateOrAmount?: number | null;
+  reason?: string;
+  notes?: string;
+  editedBy?: string;
+}
+
+/**
+ * Safely edits an existing MoneyLentRecord in-place:
+ *  - Preserves existing document ID and ALL historical collections.
+ *  - Recalculates totalPrincipalReturned, totalInterestReceived, outstandingBalance, and status from actual active collections.
+ *  - Updates the original linked Loan Given CashFlowEntry in-place (zero duplicate outflows).
+ *  - Appends a structured auditHistory entry logging every changed field.
+ */
+export function editLoanGivenTx(
+  moneyLentRecords: MoneyLentRecord[],
+  moneyLentRepayments: MoneyLentRepayment[],
+  cashFlow: CashFlowEntry[],
+  input: EditLoanGivenInput
+): {
+  moneyLentRecords: MoneyLentRecord[];
+  moneyLentRepayments: MoneyLentRepayment[];
+  cashFlow: CashFlowEntry[];
+  record: MoneyLentRecord;
+} {
+  const existing = moneyLentRecords.find(l => l.id === input.loanId);
+  if (!existing) {
+    throw new Error('Loan record not found.');
+  }
+
+  const activeRepayments = moneyLentRepayments.filter(r => !r.isReversed && r.moneyLentId === existing.id);
+  const actualPrincipalCollected = round2(
+    activeRepayments.reduce((sum, r) => sum + (Number(r.principalReturned) || 0), 0)
+  );
+  const actualInterestCollected = round2(
+    activeRepayments.reduce((sum, r) => sum + (Number(r.interestReceived) || 0), 0)
+  );
+
+  const nextAmount = input.amountGiven !== undefined ? round2(Number(input.amountGiven) || 0) : existing.amountGiven;
+  if (nextAmount <= 0) {
+    throw new Error('Loan amount must be greater than ₹0.');
+  }
+  if (nextAmount + 0.01 < actualPrincipalCollected) {
+    throw new Error(
+      `Loan amount (₹${nextAmount.toLocaleString('en-IN')}) cannot be less than already collected principal (₹${actualPrincipalCollected.toLocaleString('en-IN')}).`
+    );
+  }
+
+  const nextName = input.personName !== undefined ? input.personName.trim() : existing.personName;
+  if (!nextName) {
+    throw new Error('Borrower / Person name is required.');
+  }
+
+  const nextAccountType = input.accountType ?? existing.accountType;
+  const nextBankId = nextAccountType === 'bank' ? (input.bankAccountId ?? existing.bankAccountId) : undefined;
+  if (nextAccountType === 'bank' && !nextBankId) {
+    throw new Error('Please select a Bank Account for UPI / Bank Transfer.');
+  }
+
+  const nextMode = input.paymentMode ?? existing.paymentMode;
+  const nextModeChoice = input.paymentModeChoice ?? existing.paymentModeChoice;
+  const nextDate = input.dateGiven || existing.dateGiven;
+  const nextContactId = input.contactId !== undefined ? (input.contactId || undefined) : existing.contactId;
+  const nextPhone = input.mobileNumber !== undefined ? (input.mobileNumber.trim() || undefined) : existing.mobileNumber;
+  const nextContactType = input.contactType ?? existing.contactType;
+  const nextFreq = input.collectionFrequency ?? existing.collectionFrequency;
+  const nextDailyAmt =
+    input.dailyCollectionAmount === null
+      ? undefined
+      : input.dailyCollectionAmount !== undefined
+        ? (Number(input.dailyCollectionAmount) > 0 ? round2(Number(input.dailyCollectionAmount)) : undefined)
+        : existing.dailyCollectionAmount;
+  const nextMethod = input.collectionMethod !== undefined ? (input.collectionMethod.trim() || undefined) : existing.collectionMethod;
+  const nextStart = input.expectedStartDate !== undefined ? (input.expectedStartDate || undefined) : existing.expectedStartDate;
+  const nextEnd = input.expectedEndDate !== undefined
+    ? (input.expectedEndDate || undefined)
+    : input.expectedReturnDate !== undefined
+      ? (input.expectedReturnDate || undefined)
+      : existing.expectedEndDate || existing.expectedReturnDate;
+  const nextInterestType = input.interestType ?? existing.interestType;
+  const nextInterestRate =
+    nextInterestType === 'none'
+      ? undefined
+      : input.interestRateOrAmount === null
+        ? undefined
+        : input.interestRateOrAmount !== undefined
+          ? round2(Math.max(0, Number(input.interestRateOrAmount) || 0))
+          : existing.interestRateOrAmount;
+  const nextReason = input.reason !== undefined ? (input.reason.trim() || existing.reason) : existing.reason;
+  const nextNotes = input.notes !== undefined ? (input.notes.trim() || undefined) : existing.notes;
+  const nextRef = input.transactionRef !== undefined ? (input.transactionRef.trim() || undefined) : existing.transactionRef;
+
+  const nextOutstanding = round2(Math.max(0, nextAmount - actualPrincipalCollected));
+  const nextStatus: 'active' | 'settled' = nextOutstanding <= 0.01 ? 'settled' : 'active';
+
+  // Compute human-readable audit diff
+  const changes: MoneyLendingAuditChange[] = [];
+  const pushDiff = (field: string, beforeVal: unknown, afterVal: unknown) => {
+    const b = String(beforeVal ?? '—');
+    const a = String(afterVal ?? '—');
+    if (b !== a) changes.push({ field, before: b, after: a });
+  };
+  pushDiff('Person Name', existing.personName, nextName);
+  pushDiff('Loan Amount', `₹${existing.amountGiven}`, `₹${nextAmount}`);
+  pushDiff('Date Given', existing.dateGiven, nextDate);
+  pushDiff('Payment Mode', existing.paymentMode, nextMode);
+  pushDiff('Source Account', existing.accountType === 'cash' ? 'Cash' : (existing.bankAccountName || existing.bankAccountId || 'Bank'), nextAccountType === 'cash' ? 'Cash' : (input.bankAccountName || nextBankId || 'Bank'));
+  pushDiff('Collection Frequency', existing.collectionFrequency || 'daily', nextFreq || 'daily');
+  pushDiff('Daily Target', existing.dailyCollectionAmount ? `₹${existing.dailyCollectionAmount}` : '—', nextDailyAmt ? `₹${nextDailyAmt}` : '—');
+  pushDiff('Start Date', existing.expectedStartDate || '—', nextStart || '—');
+  pushDiff('End Date', existing.expectedEndDate || existing.expectedReturnDate || '—', nextEnd || '—');
+  pushDiff('Interest Type', existing.interestType, nextInterestType);
+  pushDiff('Interest Rate/Amt', existing.interestRateOrAmount ?? '—', nextInterestRate ?? '—');
+  pushDiff('Notes', existing.notes || '—', nextNotes || '—');
+
+  const now = new Date().toISOString();
+  const auditEntry: MoneyLendingAuditEntry = {
+    id: uid('aud'),
+    timestamp: now,
+    editedBy: input.editedBy || 'CRM User',
+    summary: changes.length > 0 ? `Updated ${changes.map(c => c.field).join(', ')}` : 'Loan details saved',
+    changes,
+  };
+
+  const updatedLoan: MoneyLentRecord = {
+    ...existing,
+    contactId: nextContactId,
+    personName: nextName,
+    mobileNumber: nextPhone,
+    contactType: nextContactType,
+    amountGiven: nextAmount,
+    dateGiven: nextDate,
+    paymentMode: nextMode,
+    paymentModeChoice: nextModeChoice,
+    accountType: nextAccountType,
+    bankAccountId: nextBankId,
+    bankAccountName: nextAccountType === 'bank' ? (input.bankAccountName ?? existing.bankAccountName) : undefined,
+    transactionRef: nextRef,
+    collectionFrequency: nextFreq,
+    dailyCollectionAmount: nextDailyAmt,
+    collectionMethod: nextMethod,
+    expectedStartDate: nextStart,
+    expectedEndDate: nextEnd,
+    expectedReturnDate: nextEnd,
+    interestType: nextInterestType,
+    interestRateOrAmount: nextInterestRate,
+    reason: nextReason,
+    notes: nextNotes,
+    totalPrincipalReturned: actualPrincipalCollected,
+    totalInterestReceived: actualInterestCollected,
+    outstandingBalance: nextOutstanding,
+    status: nextStatus,
+    auditHistory: [auditEntry, ...(existing.auditHistory || [])],
+    updatedAt: now,
+  };
+
+  const nextRecords = moneyLentRecords.map(l => (l.id === existing.id ? updatedLoan : l));
+
+  // Keep display name/phone synced on child repayments without changing any historical payment amounts
+  const nextRepayments = moneyLentRepayments.map(r =>
+    r.moneyLentId === existing.id
+      ? { ...r, contactId: nextContactId, personName: nextName, mobileNumber: nextPhone }
+      : r
+  );
+
+  // Update the existing Loan Given CashFlowEntry in-place (never duplicate!)
+  const nextCashFlow = cashFlow.map(cf => {
+    const isThisLoanEntry =
+      (existing.cashFlowEntryId && cf.id === existing.cashFlowEntryId) ||
+      (!existing.cashFlowEntryId && cf.moneyLentId === existing.id && cf.accountingNature === 'loan_given');
+    if (!isThisLoanEntry) return cf;
+    return {
+      ...cf,
+      date: nextDate,
+      amount: nextAmount,
+      paymentMode: nextMode,
+      paymentModeChoice: nextModeChoice,
+      accountType: nextAccountType,
+      bankAccountId: nextBankId,
+      referenceNumber: nextRef,
+      payeeOrCustomer: nextName,
+      contactId: nextContactId,
+      contactType: nextContactType,
+      contactPhone: nextPhone,
+      paymentReason: nextReason,
+      description: `Loan Given to ${nextName}${nextReason ? ` — ${nextReason}` : ''}`,
+      notes: nextNotes,
+    };
+  });
+
+  return {
+    moneyLentRecords: nextRecords,
+    moneyLentRepayments: nextRepayments,
+    cashFlow: nextCashFlow,
+    record: updatedLoan,
+  };
+}
+
+export interface EditLoanRepaymentInput {
+  repaymentId: string;
+  date?: string;
+  principalReturned?: number;
+  interestReceived?: number;
+  paymentMode?: PaymentMode;
+  paymentModeChoice?: PaymentModeChoice;
+  accountType?: PaymentAccountType;
+  bankAccountId?: string;
+  bankAccountName?: string;
+  transactionRef?: string;
+  notes?: string;
+  editedBy?: string;
+}
+
+/**
+ * Safely edits an existing daily collection / loan repayment entry in-place:
+ *  - Updates linked principal/interest CashFlowEntry records in-place (ZERO duplicate Money In records).
+ *  - Recalculates parent loan's totalPrincipalReturned, totalInterestReceived, outstandingBalance, and status.
+ *  - Updates Cash/Bank balances cleanly when amount or account changes.
+ *  - Appends auditHistory to both the repayment and parent loan.
+ */
+export function editLoanRepaymentTx(
+  moneyLentRecords: MoneyLentRecord[],
+  moneyLentRepayments: MoneyLentRepayment[],
+  cashFlow: CashFlowEntry[],
+  input: EditLoanRepaymentInput
+): {
+  moneyLentRecords: MoneyLentRecord[];
+  moneyLentRepayments: MoneyLentRepayment[];
+  cashFlow: CashFlowEntry[];
+  repayment: MoneyLentRepayment;
+  loan: MoneyLentRecord;
+} {
+  const existingRep = moneyLentRepayments.find(r => r.id === input.repaymentId && !r.isReversed);
+  if (!existingRep) {
+    throw new Error('Collection entry not found or already reversed.');
+  }
+
+  const loan = moneyLentRecords.find(l => l.id === existingRep.moneyLentId);
+  if (!loan) {
+    throw new Error('Parent loan record not found.');
+  }
+
+  const nextPrincipal =
+    input.principalReturned !== undefined
+      ? round2(Math.max(0, Number(input.principalReturned) || 0))
+      : existingRep.principalReturned;
+  const nextInterest =
+    input.interestReceived !== undefined
+      ? round2(Math.max(0, Number(input.interestReceived) || 0))
+      : existingRep.interestReceived;
+  const nextTotal = round2(nextPrincipal + nextInterest);
+
+  if (nextTotal <= 0) {
+    throw new Error('Collection amount must be greater than ₹0.');
+  }
+
+  const otherPrincipal = round2(
+    moneyLentRepayments
+      .filter(r => !r.isReversed && r.moneyLentId === loan.id && r.id !== existingRep.id)
+      .reduce((sum, r) => sum + (Number(r.principalReturned) || 0), 0)
+  );
+  const maxAllowedPrincipal = round2(Math.max(0, loan.amountGiven - otherPrincipal));
+  if (nextPrincipal > maxAllowedPrincipal + 0.01) {
+    throw new Error(
+      `Principal collection (₹${nextPrincipal.toLocaleString('en-IN')}) exceeds remaining loan principal capacity (₹${maxAllowedPrincipal.toLocaleString('en-IN')}). Enter extra amount as Interest.`
+    );
+  }
+
+  const nextAccountType = input.accountType ?? existingRep.accountType;
+  const nextBankId = nextAccountType === 'bank' ? (input.bankAccountId ?? existingRep.bankAccountId) : undefined;
+  if (nextAccountType === 'bank' && !nextBankId) {
+    throw new Error('Please select a receiving Bank Account for UPI / Bank Transfer.');
+  }
+
+  const nextDate = input.date || existingRep.date;
+  const nextMode = input.paymentMode ?? existingRep.paymentMode;
+  const nextModeChoice = input.paymentModeChoice ?? existingRep.paymentModeChoice;
+  const nextRef = input.transactionRef !== undefined ? (input.transactionRef.trim() || undefined) : existingRep.transactionRef;
+  const nextNotes = input.notes !== undefined ? (input.notes.trim() || undefined) : existingRep.notes;
+  const nextBankName = nextAccountType === 'bank' ? (input.bankAccountName ?? existingRep.bankAccountName) : undefined;
+
+  const changes: MoneyLendingAuditChange[] = [];
+  const pushDiff = (field: string, beforeVal: unknown, afterVal: unknown) => {
+    const b = String(beforeVal ?? '—');
+    const a = String(afterVal ?? '—');
+    if (b !== a) changes.push({ field, before: b, after: a });
+  };
+  pushDiff('Collection Date', existingRep.date, nextDate);
+  pushDiff('Principal Collected', `₹${existingRep.principalReturned}`, `₹${nextPrincipal}`);
+  pushDiff('Interest Received', `₹${existingRep.interestReceived}`, `₹${nextInterest}`);
+  pushDiff('Payment Mode', existingRep.paymentMode, nextMode);
+  pushDiff('Receiving Account', existingRep.accountType === 'cash' ? 'Cash' : (existingRep.bankAccountName || existingRep.bankAccountId || 'Bank'), nextAccountType === 'cash' ? 'Cash' : (nextBankName || nextBankId || 'Bank'));
+  pushDiff('Reference #', existingRep.transactionRef || '—', nextRef || '—');
+  pushDiff('Remarks', existingRep.notes || '—', nextNotes || '—');
+
+  const now = new Date().toISOString();
+  const auditEntry: MoneyLendingAuditEntry = {
+    id: uid('aud'),
+    timestamp: now,
+    editedBy: input.editedBy || 'CRM User',
+    summary: changes.length > 0 ? `Edited collection (${existingRep.date}): ${changes.map(c => c.field).join(', ')}` : 'Collection updated',
+    changes,
+  };
+
+  // Update CashFlow entries in-place without ever duplicating
+  let nextCashFlow = [...cashFlow];
+  let nextPrincipalCfId = existingRep.principalCashFlowId;
+  let nextInterestCfId = existingRep.interestCashFlowId;
+
+  // Principal CashFlow sync
+  const principalCfIdx = nextCashFlow.findIndex(
+    c =>
+      (existingRep.principalCashFlowId && c.id === existingRep.principalCashFlowId) ||
+      (!existingRep.principalCashFlowId && c.moneyLentRepaymentId === existingRep.id && c.accountingNature === 'loan_return_principal')
+  );
+  if (nextPrincipal > 0) {
+    if (principalCfIdx !== -1) {
+      nextPrincipalCfId = nextCashFlow[principalCfIdx].id;
+      nextCashFlow[principalCfIdx] = {
+        ...nextCashFlow[principalCfIdx],
+        date: nextDate,
+        amount: nextPrincipal,
+        paymentMode: nextMode,
+        paymentModeChoice: nextModeChoice,
+        accountType: nextAccountType,
+        bankAccountId: nextBankId,
+        referenceNumber: nextRef,
+        notes: nextNotes,
+        description: `Loan Return (Principal) from ${loan.personName}${nextNotes ? ` — ${nextNotes}` : ''}`,
+        isReversed: false,
+      };
+    } else {
+      nextPrincipalCfId = uid('cf');
+      nextCashFlow = [
+        {
+          id: nextPrincipalCfId,
+          date: nextDate,
+          type: 'income',
+          accountingNature: 'loan_return_principal',
+          category: 'Loan Return Received',
+          categoryId: 'mfc-lending-return',
+          categoryName: 'Loan Return Received',
+          subcategory: 'Loan Principal Returned',
+          subcategoryId: 'mfc-lending-return-principal',
+          description: `Loan Return (Principal) from ${loan.personName}${nextNotes ? ` — ${nextNotes}` : ''}`,
+          amount: nextPrincipal,
+          paymentMode: nextMode,
+          paymentModeChoice: nextModeChoice,
+          accountType: nextAccountType,
+          bankAccountId: nextBankId,
+          referenceId: loan.id,
+          referenceNumber: nextRef,
+          payeeOrCustomer: loan.personName,
+          contactId: loan.contactId,
+          contactType: loan.contactType,
+          contactPhone: loan.mobileNumber,
+          moneyLentId: loan.id,
+          moneyLentRepaymentId: existingRep.id,
+          sourceModule: 'lending',
+          sourceDocId: existingRep.id,
+          notes: nextNotes,
+          createdBy: existingRep.createdBy || input.editedBy || 'CRM User',
+          createdAt: existingRep.createdAt || now,
+        },
+        ...nextCashFlow,
+      ];
+    }
+  } else if (principalCfIdx !== -1) {
+    // Principal edited down to ₹0: remove/reverse old principal CashFlow entry
+    nextCashFlow.splice(principalCfIdx, 1);
+    nextPrincipalCfId = undefined;
+  }
+
+  // Interest CashFlow sync
+  const interestCfIdx = nextCashFlow.findIndex(
+    c =>
+      (existingRep.interestCashFlowId && c.id === existingRep.interestCashFlowId) ||
+      (!existingRep.interestCashFlowId && c.moneyLentRepaymentId === existingRep.id && c.accountingNature === 'loan_return_interest')
+  );
+  if (nextInterest > 0) {
+    if (interestCfIdx !== -1) {
+      nextInterestCfId = nextCashFlow[interestCfIdx].id;
+      nextCashFlow[interestCfIdx] = {
+        ...nextCashFlow[interestCfIdx],
+        date: nextDate,
+        amount: nextInterest,
+        paymentMode: nextMode,
+        paymentModeChoice: nextModeChoice,
+        accountType: nextAccountType,
+        bankAccountId: nextBankId,
+        referenceNumber: nextRef,
+        notes: nextNotes,
+        description: `Loan Interest Received from ${loan.personName}${nextNotes ? ` — ${nextNotes}` : ''}`,
+        isReversed: false,
+      };
+    } else {
+      nextInterestCfId = uid('cf');
+      nextCashFlow = [
+        {
+          id: nextInterestCfId,
+          date: nextDate,
+          type: 'income',
+          accountingNature: 'loan_return_interest',
+          category: 'Loan Return Received',
+          categoryId: 'mfc-lending-return',
+          categoryName: 'Loan Return Received',
+          subcategory: 'Loan Interest Income',
+          subcategoryId: 'mfc-lending-return-interest',
+          description: `Loan Interest Received from ${loan.personName}${nextNotes ? ` — ${nextNotes}` : ''}`,
+          amount: nextInterest,
+          paymentMode: nextMode,
+          paymentModeChoice: nextModeChoice,
+          accountType: nextAccountType,
+          bankAccountId: nextBankId,
+          referenceId: loan.id,
+          referenceNumber: nextRef,
+          payeeOrCustomer: loan.personName,
+          contactId: loan.contactId,
+          contactType: loan.contactType,
+          contactPhone: loan.mobileNumber,
+          moneyLentId: loan.id,
+          moneyLentRepaymentId: existingRep.id,
+          sourceModule: 'lending',
+          sourceDocId: existingRep.id,
+          notes: nextNotes,
+          createdBy: existingRep.createdBy || input.editedBy || 'CRM User',
+          createdAt: existingRep.createdAt || now,
+        },
+        ...nextCashFlow,
+      ];
+    }
+  } else if (interestCfIdx !== -1) {
+    nextCashFlow.splice(interestCfIdx, 1);
+    nextInterestCfId = undefined;
+  }
+
+  const updatedRepayment: MoneyLentRepayment = {
+    ...existingRep,
+    date: nextDate,
+    principalReturned: nextPrincipal,
+    interestReceived: nextInterest,
+    totalReceived: nextTotal,
+    paymentMode: nextMode,
+    paymentModeChoice: nextModeChoice,
+    accountType: nextAccountType,
+    bankAccountId: nextBankId,
+    bankAccountName: nextBankName,
+    transactionRef: nextRef,
+    notes: nextNotes,
+    principalCashFlowId: nextPrincipalCfId,
+    interestCashFlowId: nextInterestCfId,
+    auditHistory: [auditEntry, ...(existingRep.auditHistory || [])],
+    updatedAt: now,
+  };
+
+  const nextRepayments = moneyLentRepayments.map(r => (r.id === existingRep.id ? updatedRepayment : r));
+
+  // Recalculate parent loan totals from all active repayments
+  const activeForLoan = nextRepayments.filter(r => !r.isReversed && r.moneyLentId === loan.id);
+  const nextTotalPrincipal = round2(activeForLoan.reduce((s, r) => s + (Number(r.principalReturned) || 0), 0));
+  const nextTotalInterest = round2(activeForLoan.reduce((s, r) => s + (Number(r.interestReceived) || 0), 0));
+  const nextOutstanding = round2(Math.max(0, loan.amountGiven - nextTotalPrincipal));
+  const nextStatus: 'active' | 'settled' = nextOutstanding <= 0.01 ? 'settled' : 'active';
+
+  const updatedLoan: MoneyLentRecord = {
+    ...loan,
+    totalPrincipalReturned: nextTotalPrincipal,
+    totalInterestReceived: nextTotalInterest,
+    outstandingBalance: nextOutstanding,
+    status: nextStatus,
+    auditHistory: [auditEntry, ...(loan.auditHistory || [])],
+    updatedAt: now,
+  };
+
+  const nextLoans = moneyLentRecords.map(l => (l.id === loan.id ? updatedLoan : l));
+
+  return {
+    moneyLentRecords: nextLoans,
+    moneyLentRepayments: nextRepayments,
+    cashFlow: nextCashFlow,
+    repayment: updatedRepayment,
+    loan: updatedLoan,
+  };
+}
+
 

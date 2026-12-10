@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Wallet,
   Landmark,
@@ -135,9 +135,21 @@ export type MoneyFlowSubPage =
 
 interface MoneyFlowManagerProps {
   initialSubPage?: MoneyFlowSubPage;
+  initialContactsView?: 'ledger' | 'loans';
+  preselectVendorId?: string | null;
+  openMoneyOutOnLoad?: boolean;
+  navigationNonce?: number;
+  onConsumeVendorPrefill?: () => void;
 }
 
-export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPage = 'dashboard' }) => {
+export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({
+  initialSubPage = 'dashboard',
+  initialContactsView = 'ledger',
+  preselectVendorId = null,
+  openMoneyOutOnLoad = false,
+  navigationNonce = 0,
+  onConsumeVendorPrefill,
+}) => {
   const {
     cashFlow,
     addCashFlowEntry,
@@ -286,6 +298,40 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
   const [outLoanInterestType, setOutLoanInterestType] = useState<LendingInterestType>('none');
   const [outLoanInterestRate, setOutLoanInterestRate] = useState<string>('');
   const [outLoanInterestAmt, setOutLoanInterestAmt] = useState<string>('');
+
+  // Deep-link synchronization from Command Center shortcuts and Vendor Details "Make Payment"
+  useEffect(() => {
+    if (initialSubPage) {
+      setActiveSubPage(initialSubPage);
+    }
+  }, [initialSubPage, navigationNonce]);
+
+  useEffect(() => {
+    if (!preselectVendorId) return;
+    const vendor = vendors.find(v => v.id === preselectVendorId);
+    if (!vendor) return;
+    setActiveSubPage('out');
+    setOutTxMode('payment');
+    setOutContactSource('existing');
+    setOutSelectedContactId(vendor.id);
+    setOutSelectedContactSrc('vendor');
+    setOutContactType('vendor');
+    setOutVendorId(vendor.id);
+    setOutPayeeName(vendor.name);
+    setOutCatId('mfc-vendor');
+    setOutCategory('Vendor Payment');
+    setOutPaymentReason('Vendor Payment');
+    setOutBillId('');
+    setOutBillAllocations({});
+    setOutAdvBillAllocations({});
+    setOutFormError(null);
+    if (openMoneyOutOnLoad) {
+      setIsMoneyOutModalOpen(true);
+    }
+    if (onConsumeVendorPrefill) {
+      onConsumeVendorPrefill();
+    }
+  }, [preselectVendorId, openMoneyOutOnLoad, navigationNonce, vendors]);
 
   // Money Out Register Filters & Separated Report Category
   const [outFilterTxType, setOutFilterTxType] = useState<'all' | MoneyOutTxType>('all');
@@ -4412,7 +4458,13 @@ export const MoneyFlowManager: React.FC<MoneyFlowManagerProps> = ({ initialSubPa
       {/* ========================================================================= */}
       {/* 9-14. ADVANCED FINANCIAL MANAGEMENT TABS */}
       {/* ========================================================================= */}
-      {activeSubPage === 'contacts_ledger' && <ContactsLendingTab onShowToast={showToast} />}
+      {activeSubPage === 'contacts_ledger' && (
+        <ContactsLendingTab
+          onShowToast={showToast}
+          initialView={initialContactsView}
+          viewNonce={navigationNonce}
+        />
+      )}
       {activeSubPage === 'loans' && <LoansManagerTab onShowToast={showToast} />}
       {activeSubPage === 'emi_calendar' && <EmiCalendarTab onShowToast={showToast} />}
       {activeSubPage === 'recurring' && <RecurringExpensesTab onShowToast={showToast} />}
